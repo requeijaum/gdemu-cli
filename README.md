@@ -29,9 +29,11 @@ headless, plus a pure-Python shrinker that is byte-identical to the official one
 | Card audit | `inspect` (sizes, sidecars, shrink/blacklist status), `verify` (sidecars, `(serial, disc)` duplicates, `DISCLIST.TXT`), `covers` (BOX.DAT / ICON.DAT presence and non-blank check) |
 | GDI Shrink | `shrink` — pure-Python port of `GdiShrinker.cs`, blacklist-aware, dry-run by default, verifies the last file after writing |
 | Menu build | `update` — rebuilds the openMenu (or gdMenu) image, `OPENMENU.INI`, `DISCLIST.TXT/XLSX`, `GDEMU.ini` through the bundle's own `Manager.Save()` |
-| Library | `add` (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`), `remove`, `rename` (from IP.BIN / folder / file), `sort`, `scan-metadata` |
+| Library | `add` (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`), `remove`, `rename` (from IP.BIN / folder / file / TOSEC-stripped), `sort`, `scan-metadata`, `migrate-discdb` |
+| Patches | `patch --vga/--vga-existing/--region/--region-existing` (VGA + region-free patches), `--conversion-format ccd\|cdi` for audio-CD/VCD/PS1 conversions |
 | Artwork | `art --export <dir>` / `art --import <dir>` (BOX.DAT / META.DAT entries, PNG) |
-| Menu options | `menu --style folders\|scroll\|grid3\|linedesc --theme <id> --bgm <file> --no-bgm --serial-warning` |
+| Folder art | `folder-art list`, `folder-art set <path> <png>`, `folder-art delete <path>` (openMenu Folders view, `FOLDRART.DAT` / `FOLDRART.MAP`) |
+| Menu options | `menu --style folders\|scroll\|grid3\|linedesc --theme <id> --bgm <file> --no-bgm --serial-warning`, `themes [--style …]` |
 | Validation | `boot-test` — boots a disc image headless in Flycast (Xvfb) and saves a screenshot + log |
 | Safety | `backup` — per-folder 7z archives, skips existing ones |
 
@@ -108,8 +110,12 @@ export GDEMU_DOTNET=dotnet
 | `update <card> [--menu openmenu\|gdmenu] [--shrink] [--list] [flags…]` | Rebuild the menu image + metadata via `GdmCli` |
 | `add <card> <path>…` | Add games (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`) |
 | `remove <card> <n,n,…>` | Remove items by SD number |
-| `rename <card> <ip\|folder\|file>` | Rename titles from IP.BIN, folder name or file name |
+| `rename <card> <ip\|folder\|file\|tosec>` | Rename titles from IP.BIN, folder name, file name, or file/folder name with TOSEC suffixes stripped |
 | `sort <card>` | Sort the list |
+| `patch <card> [--vga] [--vga-existing] [--region] [--region-existing]` | Apply VGA / region-free patches |
+| `migrate-discdb <card>` | Create `DISCDB.JSON` on the card (one-time migration) |
+| `themes <card> [--style …]` | List available themes for the menu style |
+| `folder-art <card> list` / `set <path> <png>` / `delete <path>` | Manage openMenu Folders-view artwork |
 | `art <card> --export <dir>` / `--import <dir> [--overwrite]` | Export/import artwork PNGs |
 | `menu <card> [--style …] [--theme …] [--bgm file] [--no-bgm] [--serial-warning]` | openMenu `DEFAULTS.INI` / `BGM.ADP` options |
 | `boot-test <disc.gdi> [--seconds N] [--shot file]` | Headless Flycast boot test + screenshot |
@@ -198,6 +204,18 @@ Pitfalls worth knowing (they cost us hours):
 - The GUI's drive list is empty on Linux (`DriveFormat == "msdos"` vs `vfat`); that is
   why this CLI exists.
 - `dctool`'s `-o` switch takes no space (`-otestcard`), and its shrink is unsafe (above).
+
+## Not covered (GUI-only)
+
+- **App self-update** (`UpdateWizardWindow` / `UpdateManager`): downloads a new bundle
+  release from GitHub and overlays the app folder, optionally preserving DATs, themes,
+  cheats and settings. The card-side part (rebuilding the openMenu image) is covered by
+  `update`; the app-side self-update is not.
+- **Standalone image conversion**: converting a `.cue`/`.chd`/Redump dump without adding
+  it to a card. Conversion still happens automatically during `add` + `update`
+  (`--conversion-format ccd|cdi` selects the target for audio-CD/VCD/PS1 images).
+- **Disc image conversion tools** (`Redump2CdiConverter`, `ChdConverter`,
+  `Cue2CdiConverter`, `Cue2CcdConverter`) are only reachable through `add`/`update`.
 
 ## Credits
 

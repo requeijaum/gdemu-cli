@@ -186,26 +186,40 @@ Card / menu:
   --no-lock-check            Disable file/folder lock check
   --fat-sort                 Enable FAT sort
 
-Shrink:
+Shrink / patches:
   --shrink                   Shrink existing GDIs (EnableGDIShrinkExisting)
   --shrink-new               Shrink newly added GDIs (EnableGDIShrink)
   --no-blacklist             Ignore gdishrink_blacklist.txt
+  --vga-patch                Apply VGA patch to newly added games
+  --vga-patch-existing       Apply VGA patch to existing games
+  --region-patch             Apply region-free patch to newly added games
+  --region-patch-existing    Apply region-free patch to existing games
+  --conversion-format <ccd|cdi>  Format for audio-CD/VCD/PS1 conversions (default ccd)
 
 Items:
   --add <path>...            Add games (folders, .gdi, .cdi, .zip/.rar/.7z)
   --remove <n,n,...>         Remove items by SD number (e.g. 07,12)
   --sort                     Sort the list (SortList)
-  --rename <ip|folder|file>  Rename titles from IP.BIN, folder name or file name
+  --rename <ip|folder|file|tosec>
+                             Rename titles from IP.BIN, folder name, file name,
+                             or file/folder name with TOSEC suffixes stripped
   --scan-metadata            Scan IP.BIN metadata for items that need it
+  --migrate-discdb           Create DISCDB.JSON on the card (one-time migration)
 
 Artwork (BOX.DAT / ICON.DAT / META.DAT):
   --export-art <dir>         Export artwork to PNG files
   --import-art <dir>         Import BOX.DAT/META.DAT entries from a folder
   --art-overwrite            With --import-art, overwrite existing entries
 
+Folder art (openMenu Folders view, FOLDRART.DAT / FOLDRART.MAP):
+  --folder-art list          List folder-art entries (key, path, ok/orphan)
+  --folder-art set <path> <png>   Assign a PNG to a folder path (e.g. Games\Action\US)
+  --folder-art delete <path> Delete the entry for a folder path
+
 Menu options (openMenu DEFAULTS.INI / BGM.ADP):
   --menu-style <folders|scroll|grid3|linedesc>
   --theme <id>               Theme id (default DEFAULT)
+  --list-themes              List available themes for the style and exit
   --bgm <file>               Enable background music from this file
   --no-bgm                   Disable background music
   --serial-warning           Show the serial-on-SD warning
@@ -227,6 +241,10 @@ Other:
             var removeNums = new List<int>();
             bool sort = false, scanMetadata = false;
             RenameBy? renameBy = null;
+            bool renameTosec = false, migrateDiscDb = false, listThemes = false;
+            bool vgaPatch = false, vgaPatchExisting = false, regionPatch = false, regionPatchExisting = false;
+            string conversionFormat = null;
+            string folderArtCmd = null, folderArtPath = null, folderArtImage = null;
             string exportArt = null, importArt = null;
             bool artOverwrite = false;
             string menuStyle = null, theme = null, bgm = null;
@@ -257,13 +275,28 @@ Other:
                     case "--sort": sort = true; break;
                     case "--scan-metadata": scanMetadata = true; break;
                     case "--rename":
-                        renameBy = args[++i].ToLowerInvariant() switch
+                        var rv = args[++i].ToLowerInvariant();
+                        if (rv == "tosec") renameTosec = true;
+                        else renameBy = rv switch
                         {
                             "ip" => RenameBy.Ip,
                             "folder" => RenameBy.Folder,
                             "file" => RenameBy.File,
                             var other => throw new ArgumentException("unknown --rename value: " + other),
                         };
+                        break;
+                    case "--migrate-discdb": migrateDiscDb = true; break;
+                    case "--list-themes": listThemes = true; break;
+                    case "--vga-patch": vgaPatch = true; break;
+                    case "--vga-patch-existing": vgaPatchExisting = true; break;
+                    case "--region-patch": regionPatch = true; break;
+                    case "--region-patch-existing": regionPatchExisting = true; break;
+                    case "--conversion-format": conversionFormat = args[++i].ToLowerInvariant(); break;
+                    case "--folder-art":
+                        folderArtCmd = args[++i].ToLowerInvariant();
+                        if (folderArtCmd == "set") { folderArtPath = args[++i]; folderArtImage = args[++i]; }
+                        else if (folderArtCmd == "delete") folderArtPath = args[++i];
+                        else if (folderArtCmd != "list") throw new ArgumentException("unknown --folder-art action: " + folderArtCmd);
                         break;
                     case "--export-art": exportArt = args[++i]; break;
                     case "--import-art": importArt = args[++i]; break;
@@ -293,6 +326,17 @@ Other:
             m.EnableLockCheck = lockCheck;
             m.EnableFatSort = fatSort;
             m.TruncateMenuGDI = true;
+            m.EnableVgaPatch = vgaPatch;
+            m.EnableVgaPatchExisting = vgaPatchExisting;
+            m.EnableRegionPatch = regionPatch;
+            m.EnableRegionPatchExisting = regionPatchExisting;
+            if (conversionFormat != null)
+                m.ConversionFormat = conversionFormat switch
+                {
+                    "ccd" => DiscConversionFormat.Ccd,
+                    "cdi" => DiscConversionFormat.Cdi,
+                    var other => throw new ArgumentException("unknown --conversion-format: " + other),
+                };
 
             Console.Error.WriteLine($"card={card} menu={menu} temp={temp}");
             await m.LoadItemsFromCard();
@@ -358,6 +402,61 @@ Other:
                 Console.Error.WriteLine($"[scan] {need.Count} item(s) scanned");
             }
 
+            if (renameTosec)
+            {
+                var n = await m.BatchRenameItems(true, true, false, true);
+                Console.Error.WriteLine($"[rename] tosec applied to {n} item(s)");
+            }
+
+            if (migrateDiscDb)
+            {
+                var needed = await m.CheckDiscDbMigrationNeeded();
+                Console.Error.WriteLine($"[discdb] migration needed={needed}");
+                if (needed)
+                {
+                    await m.PerformDiscDbMigration();
+                    Console.Error.WriteLine("[discdb] migrated");
+                }
+            }
+
+            if (listThemes)
+            {
+                var mo = m.CreateMenuOptionsManager();
+                var cfg = mo.Load();
+                var style = menuStyle != null ? ParseStyle(menuStyle) : cfg.Style;
+                foreach (var t in mo.GetThemesForStyle(style))
+                    Console.WriteLine($"{style}\t{t.Id}\t{t.DisplayName}\t{(t.BuiltIn ? "builtin" : "custom")}");
+                return 0;
+            }
+
+            if (folderArtCmd != null)
+            {
+                var fa = m.FolderArtDat;
+                if (folderArtCmd == "list")
+                {
+                    var paths = m.GetAllFolderArtPaths();
+                    foreach (var k in fa.GetAllKeys())
+                    {
+                        var p = fa.GetPathForKey(k);
+                        Console.WriteLine($"{k}\t{p}\t{(paths.Contains(p) ? "ok" : "orphan")}");
+                    }
+                    return 0;
+                }
+                if (folderArtCmd == "set")
+                {
+                    var pvr = PvrEncoder.EncodeFromFile(folderArtImage);
+                    fa.SetArtworkForFolder(folderArtPath, pvr);
+                    fa.HasUnsavedChanges = true;
+                    Console.Error.WriteLine($"[folder-art] set {folderArtPath} ({pvr.Length} bytes)");
+                }
+                else if (folderArtCmd == "delete")
+                {
+                    fa.DeleteEntryForFolder(folderArtPath);
+                    fa.HasUnsavedChanges = true;
+                    Console.Error.WriteLine($"[folder-art] deleted {folderArtPath}");
+                }
+            }
+
             if (sort)
             {
                 await m.SortList();
@@ -384,14 +483,7 @@ Other:
                 var cfg = mo.Load();
                 if (menuStyle != null)
                 {
-                    cfg.Style = menuStyle switch
-                    {
-                        "folders" => MenuStyle.Folders,
-                        "scroll" => MenuStyle.Scroll,
-                        "grid3" => MenuStyle.Grid3,
-                        "linedesc" => MenuStyle.LineDesc,
-                        var other => throw new ArgumentException("unknown --menu-style: " + other),
-                    };
+                    cfg.Style = ParseStyle(menuStyle);
                     cfg.ForceStyleTheme = true;
                 }
                 if (theme != null) cfg.ThemeId = theme;
@@ -407,5 +499,14 @@ Other:
         }
 
         static string Esc(string s) => (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+        static MenuStyle ParseStyle(string s) => s switch
+        {
+            "folders" => MenuStyle.Folders,
+            "scroll" => MenuStyle.Scroll,
+            "grid3" => MenuStyle.Grid3,
+            "linedesc" => MenuStyle.LineDesc,
+            var other => throw new ArgumentException("unknown --menu-style: " + other),
+        };
     }
 }

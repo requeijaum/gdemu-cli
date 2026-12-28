@@ -9,8 +9,12 @@ Subcommands
   update    <card> [flags...]   rebuild the menu image + metadata (calls the C# GdmCli)
   add       <card> <path>...    add games (folders, .gdi, .cdi, .zip/.rar/.7z)
   remove    <card> <n,n,...>    remove items by SD number
-  rename    <card> <ip|folder|file>
+  rename    <card> <ip|folder|file|tosec>
   sort      <card>              sort the list
+  patch     <card> [--vga] [--vga-existing] [--region] [--region-existing]
+  migrate-discdb <card>         create DISCDB.JSON on the card (one-time)
+  themes    <card> [--style ..] list available themes for the menu style
+  folder-art <card> list|set <path> <png>|delete <path>
   art       <card> --export <dir> | --import <dir> [--overwrite]
   menu      <card> [--style ..] [--theme ..] [--bgm file] [--no-bgm] [--serial-warning]
   boot-test <disc.gdi>          boot a disc image headless in Flycast and screenshot it
@@ -313,12 +317,17 @@ def cmd_update(args):
         extra.append("--shrink")
     if args.list:
         extra.append("--list")
+    if args.conversion_format:
+        extra += ["--conversion-format", args.conversion_format]
     sys.exit(run_gdmcli(card, extra))
 
 
 def cmd_add(args):
     card = find_card(args.card)
-    sys.exit(run_gdmcli(card, ["--add"] + [str(Path(p).resolve()) for p in args.paths]))
+    extra = ["--add"] + [str(Path(p).resolve()) for p in args.paths]
+    if args.conversion_format:
+        extra += ["--conversion-format", args.conversion_format]
+    sys.exit(run_gdmcli(card, extra))
 
 
 def cmd_remove(args):
@@ -329,6 +338,49 @@ def cmd_remove(args):
 def cmd_rename(args):
     card = find_card(args.card)
     sys.exit(run_gdmcli(card, ["--rename", args.by]))
+
+
+def cmd_patch(args):
+    card = find_card(args.card)
+    extra = []
+    if args.vga:
+        extra.append("--vga-patch")
+    if args.vga_existing:
+        extra.append("--vga-patch-existing")
+    if args.region:
+        extra.append("--region-patch")
+    if args.region_existing:
+        extra.append("--region-patch-existing")
+    if not extra:
+        sys.exit("patch: pass at least one of --vga/--vga-existing/--region/--region-existing")
+    sys.exit(run_gdmcli(card, extra))
+
+
+def cmd_migrate_discdb(args):
+    card = find_card(args.card)
+    sys.exit(run_gdmcli(card, ["--migrate-discdb"]))
+
+
+def cmd_themes(args):
+    card = find_card(args.card)
+    extra = ["--list-themes"]
+    if args.style:
+        extra += ["--menu-style", args.style]
+    sys.exit(run_gdmcli(card, extra))
+
+
+def cmd_folder_art(args):
+    card = find_card(args.card)
+    if args.action == "list":
+        sys.exit(run_gdmcli(card, ["--folder-art", "list"]))
+    if args.action == "set":
+        if not args.path or not args.image:
+            sys.exit("folder-art set: need <path> <png>")
+        sys.exit(run_gdmcli(card, ["--folder-art", "set", args.path, str(Path(args.image).resolve())]))
+    if args.action == "delete":
+        if not args.path:
+            sys.exit("folder-art delete: need <path>")
+        sys.exit(run_gdmcli(card, ["--folder-art", "delete", args.path]))
 
 
 def cmd_sort(args):
@@ -446,17 +498,36 @@ def main():
     p = sub.add_parser("update"); p.add_argument("card", nargs="?")
     p.add_argument("--menu", default="openmenu", choices=["openmenu", "gdmenu"])
     p.add_argument("--shrink", action="store_true"); p.add_argument("--list", action="store_true")
+    p.add_argument("--conversion-format", choices=["ccd", "cdi"])
     p.add_argument("flags", nargs=argparse.REMAINDER, help="extra GdmCli flags")
     p.set_defaults(func=cmd_update)
 
     p = sub.add_parser("add"); p.add_argument("card"); p.add_argument("paths", nargs="+")
+    p.add_argument("--conversion-format", choices=["ccd", "cdi"])
     p.set_defaults(func=cmd_add)
 
     p = sub.add_parser("remove"); p.add_argument("card"); p.add_argument("numbers")
     p.set_defaults(func=cmd_remove)
 
-    p = sub.add_parser("rename"); p.add_argument("card"); p.add_argument("by", choices=["ip", "folder", "file"])
+    p = sub.add_parser("rename"); p.add_argument("card"); p.add_argument("by", choices=["ip", "folder", "file", "tosec"])
     p.set_defaults(func=cmd_rename)
+
+    p = sub.add_parser("patch"); p.add_argument("card")
+    p.add_argument("--vga", action="store_true"); p.add_argument("--vga-existing", action="store_true")
+    p.add_argument("--region", action="store_true"); p.add_argument("--region-existing", action="store_true")
+    p.set_defaults(func=cmd_patch)
+
+    p = sub.add_parser("migrate-discdb"); p.add_argument("card", nargs="?")
+    p.set_defaults(func=cmd_migrate_discdb)
+
+    p = sub.add_parser("themes"); p.add_argument("card", nargs="?")
+    p.add_argument("--style", choices=["folders", "scroll", "grid3", "linedesc"])
+    p.set_defaults(func=cmd_themes)
+
+    p = sub.add_parser("folder-art"); p.add_argument("card")
+    p.add_argument("action", choices=["list", "set", "delete"])
+    p.add_argument("path", nargs="?"); p.add_argument("image", nargs="?")
+    p.set_defaults(func=cmd_folder_art)
 
     p = sub.add_parser("sort"); p.add_argument("card")
     p.set_defaults(func=cmd_sort)
