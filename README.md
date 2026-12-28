@@ -144,6 +144,10 @@ python3 tools/dcblob.py build-redump <Sega - Dreamcast - Datfile.dat> "$GDEMU_WO
         "$GDEMU_APP_DIR/tosec_dc.bin"
 ```
 
+`python3 tools/compare_dbs.py <tosec_dc.bin> <redump_dc.bin>` prints the dataset
+comparison (common track-1 CRC32 keys, how many differ only in audio, data-track size
+deltas in sectors).
+
 `identify` prints, per track set, the entry name and `EXACT` or `<matched>/<total>`
 with the first diverging tracks (`t2 1589952/1237152` = my size / DAT size).
 Shrunk GDIs are skipped: their data tracks are 2048-byte sectors and cannot match the
