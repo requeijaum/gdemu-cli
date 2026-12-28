@@ -205,7 +205,7 @@ GDEMU.ini      GDEMU config
 | `GDEMU_APP_DIR` | `/media/$USER/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.4-ateam-linux-x64` | Bundle folder with `GDMENUCardManager.Core.dll`, `GdmCli.dll`, `gdishrink_blacklist.txt` |
 | `GDEMU_DOTNET` | `dotnet` | dotnet executable |
 | `GDEMU_WORK` | `$TMPDIR/gdemu-cli` | Scratch folder for shrink/update temp files |
-| `GDEMU_REDUMP_BLOB` | `$GDEMU_WORK/../dats/redump_dc.bin` | Redump hash index used by `identify` (built with `tools/dcblob.py build-redump`) |
+| `GDEMU_REDUMP_BLOB` | `$GDEMU_WORK/dats/redump_dc.bin` | Redump hash index used by `identify` (built with `tools/dcblob.py build-redump`) |
 | `FLYCAST` | `/media/$USER/SSD500/vf_data/flycast/build/flycast` | Flycast binary for `boot-test` |
 | `FLYCAST_CONFIG_DIR` | – | Sets `XDG_CONFIG_HOME` for Flycast (BIOS path lives in `emu.cfg`) |
 | `GDMCLI_7Z` | `7z` | 7z binary used by `GdmCli` for archives |

@@ -35,6 +35,7 @@ Environment
   GDEMU_APP_DIR   folder with GDMENUCardManager.Core.dll + GdmCli.dll
   GDEMU_DOTNET    dotnet executable (default: dotnet)
   GDEMU_WORK      scratch folder for shrink/update temp files
+  GDEMU_REDUMP_BLOB  Redump hash index for identify (default: $GDEMU_WORK/dats/redump_dc.bin)
   FLYCAST         Flycast binary for boot-test
 """
 from __future__ import annotations
@@ -631,7 +632,7 @@ def _file_hashes(p: Path) -> tuple[int, str, int]:
 
 
 def _tracks_from_cue(cue: Path) -> list[dict]:
-    tracks, fname = [], None
+    tracks, fname, used = [], None, set()
     for line in cue.read_text(errors="replace").splitlines():
         s = line.strip()
         m = re.match(r'FILE\s+"(.+?)"\s+\S+', s)
@@ -640,6 +641,9 @@ def _tracks_from_cue(cue: Path) -> list[dict]:
             continue
         m = re.match(r"TRACK\s+(\d+)\s+(\S+)", s)
         if m and fname:
+            if fname in used:
+                raise SystemExit(f"single-FILE cue (several tracks in {fname}) is not supported: {cue}")
+            used.add(fname)
             p = cue.parent / fname
             if not p.is_file():
                 raise SystemExit(f"track file missing: {p}")
