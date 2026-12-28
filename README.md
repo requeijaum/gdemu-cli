@@ -42,7 +42,7 @@ headless, plus a pure-Python shrinker that is byte-identical to the official one
 
 - Python 3.10+ (stdlib only — no pip installs)
 - `7z` (p7zip) for archives and backups
-- .NET SDK 10 for `GdmCli` (needed for `update`/`add`/`remove`/`rename`/`sort`/`art`/`menu`/`patch`/`migrate-discdb`/`themes`/`folder-art`)
+- .NET SDK 10 for `GdmCli` (needed for `update`/`add`/`remove`/`rename`/`sort`/`art`/`menu`/`patch`/`migrate-discdb`/`themes`/`folder-art`/`convert`)
 - The bundle: `GDMENUCardManager.v<ver>-ateam-linux-x64.tar.gz` from the
   [releases page](https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle/releases)
   (provides `GDMENUCardManager.Core.dll`, `GdmCli` host, `gdishrink_blacklist.txt`, `gamedb.json`)
@@ -56,14 +56,14 @@ cd gdemu-cli
 
 # 1. bundle (Core DLL + data files)
 mkdir -p ~/gdemu/bundle && cd ~/gdemu/bundle
-curl -LO https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle/releases/download/1.7.3-ateam/GDMENUCardManager.v1.7.3-ateam-linux-x64.tar.gz
-tar xzf GDMENUCardManager.v1.7.3-ateam-linux-x64.tar.gz
+curl -LO https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle/releases/download/1.7.4-ateam/GDMENUCardManager.v1.7.4-ateam-linux-x64.tar.gz
+tar xzf GDMENUCardManager.v1.7.4-ateam-linux-x64.tar.gz
 
 # 2. build the headless host into the bundle folder
-cd - && dotnet build -c Release cli/GdmCli/GdmCli.csproj -p:AppDir=$HOME/gdemu/bundle/GDMENUCardManager.v1.7.3-ateam-linux-x64
+cd - && dotnet build -c Release cli/GdmCli/GdmCli.csproj -p:AppDir=$HOME/gdemu/bundle/GDMENUCardManager.v1.7.4-ateam-linux-x64
 
 # 3. point the CLI at it
-export GDEMU_APP_DIR=$HOME/gdemu/bundle/GDMENUCardManager.v1.7.3-ateam-linux-x64
+export GDEMU_APP_DIR=$HOME/gdemu/bundle/GDMENUCardManager.v1.7.4-ateam-linux-x64
 export GDEMU_DOTNET=dotnet
 ```
 
@@ -180,7 +180,7 @@ GDEMU.ini      GDEMU config
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `GDEMU_APP_DIR` | `/media/$USER/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.3-ateam-linux-x64` | Bundle folder with `GDMENUCardManager.Core.dll`, `GdmCli.dll`, `gdishrink_blacklist.txt` |
+| `GDEMU_APP_DIR` | `/media/$USER/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.4-ateam-linux-x64` | Bundle folder with `GDMENUCardManager.Core.dll`, `GdmCli.dll`, `gdishrink_blacklist.txt` |
 | `GDEMU_DOTNET` | `dotnet` | dotnet executable |
 | `GDEMU_WORK` | `$TMPDIR/gdemu-cli` | Scratch folder for shrink/update temp files |
 | `FLYCAST` | `/media/$USER/SSD500/vf_data/flycast/build/flycast` | Flycast binary for `boot-test` |

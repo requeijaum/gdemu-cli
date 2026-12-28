@@ -54,7 +54,7 @@ sys.path.insert(0, str(HERE))
 import gdishrink  # noqa: E402
 
 APP_DIR = Path(os.environ.get("GDEMU_APP_DIR",
-                              "/media/rafaelfrequiao/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.3-ateam-linux-x64"))
+                              "/media/rafaelfrequiao/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.4-ateam-linux-x64"))
 DOTNET = os.environ.get("GDEMU_DOTNET", "dotnet")
 WORK = Path(os.environ.get("GDEMU_WORK", tempfile.gettempdir())) / "gdemu-cli"
 FLYCAST = os.environ.get("FLYCAST", "/media/rafaelfrequiao/SSD500/vf_data/flycast/build/flycast")
@@ -401,14 +401,18 @@ def cmd_convert(args):
         sys.exit(f"not found: {cue}")
 
     out = Path(args.out).expanduser().resolve() if args.out else (WORK / "converted" / cue.stem)
+    created = not out.exists()
     if out.exists() and any(out.iterdir()):
         if not args.force:
             sys.exit(f"output folder not empty: {out} (use --force to overwrite)")
         shutil.rmtree(out)
+        created = True
     out.mkdir(parents=True, exist_ok=True)
 
     rc = run_gdmcli_standalone(["--convert-cue", str(cue), str(out)])
     if rc != 0:
+        if created:
+            shutil.rmtree(out, ignore_errors=True)
         sys.exit(rc)
     g = gdi_path(out)
     if not g:

@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>GdmCli</AssemblyName>
     <RootNamespace>GdmCli</RootNamespace>
-    <AppDir Condition="'$(AppDir)' == ''">/media/rafaelfrequiao/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.3-ateam-linux-x64</AppDir>
+    <AppDir Condition="'$(AppDir)' == ''">/media/rafaelfrequiao/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.4-ateam-linux-x64</AppDir>
     <OutputPath>$(AppDir)</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
