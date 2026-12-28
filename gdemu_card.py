@@ -318,6 +318,14 @@ def cmd_shrink(args):
             print("  FAILED:", msg[:200])
             continue
         print("  ", msg[:200])
+        if args.verify:
+            shot = WORK / "shots" / f"{r['folder']}.png"
+            shot.parent.mkdir(parents=True, exist_ok=True)
+            rc, misses = boot_test(out / g.name, shot, args.verify_seconds)
+            print(f"   boot rc={rc} read_misses={misses} shot={shot}", flush=True)
+            if rc != 0:
+                print("   BOOT FAILED - keeping original")
+                continue
         # replace only the old tracks + gdi, keep every sidecar (incl. shrunk.txt)
         old_tracks = set()
         try:
@@ -447,12 +455,8 @@ def cmd_menu(args):
     sys.exit(run_gdmcli(card, extra))
 
 
-def cmd_boot_test(args):
-    gdi = Path(args.gdi).resolve()
-    if not gdi.exists():
-        sys.exit(f"not found: {gdi}")
-    seconds = args.seconds
-    shot = Path(args.shot).resolve() if args.shot else gdi.parent / "boot.png"
+def boot_test(gdi: Path, shot: Path, seconds: int = 45) -> tuple[int, int]:
+    """Boot gdi headless in Flycast, screenshot it.  Returns (returncode, read_misses)."""
     log = shot.with_suffix(".log")
     cfg = os.environ.get("FLYCAST_CONFIG_DIR")
     env = dict(os.environ)
@@ -462,8 +466,17 @@ def cmd_boot_test(args):
               f'pid=$!; sleep {seconds}; import -window root "{shot}"; kill $pid 2>/dev/null; wait $pid 2>/dev/null')
     r = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 640x480x24", "bash", "-c", script], env=env)
     misses = log.read_text(errors="replace").count("Read miss") if log.exists() else -1
-    print(f"screenshot: {shot}\nlog: {log}\nread misses: {misses}")
-    sys.exit(r.returncode)
+    return r.returncode, misses
+
+
+def cmd_boot_test(args):
+    gdi = Path(args.gdi).resolve()
+    if not gdi.exists():
+        sys.exit(f"not found: {gdi}")
+    shot = Path(args.shot).resolve() if args.shot else gdi.parent / "boot.png"
+    rc, misses = boot_test(gdi, shot, args.seconds)
+    print(f"screenshot: {shot}\nlog: {shot.with_suffix('.log')}\nread misses: {misses}")
+    sys.exit(rc)
 
 
 def cmd_psdb(args):
@@ -522,6 +535,8 @@ def main():
     p = sub.add_parser("shrink"); p.add_argument("card", nargs="?")
     p.add_argument("--apply", action="store_true"); p.add_argument("--force", action="store_true")
     p.add_argument("--only", help="comma separated folder numbers")
+    p.add_argument("--verify", action="store_true", help="boot-test each shrunk disc in Flycast before replacing")
+    p.add_argument("--verify-seconds", type=int, default=45)
     p.set_defaults(func=cmd_shrink)
 
     p = sub.add_parser("update"); p.add_argument("card", nargs="?")
