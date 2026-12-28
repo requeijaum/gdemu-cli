@@ -6,12 +6,13 @@ For each title's ';'-separated .7z: rsync the archive, extract, convert CUE/BIN 
 GDI with shrink + Flycast boot-test (`convert --shrink --verify`).  Converted GDI
 folders are collected in batches and passed to a single `gdemu_card.py add`, so
 the slow card save (2+ minutes of vfat directory work on a USB2 reader) happens
-once per batch.  "[CDI]" entries are extracted and added as-is.  Stops when the
+once per batch.  "[CDI]" entries are extracted and added as-is.  Conversions run
+in parallel (--jobs, default 3); add/save is one batch at a time.  Stops when the
 card's free space drops below --min-free-gb.
 
 Usage:
   fetch_candidates.py CARD CANDIDATES.csv --ryzen-src HOST:DIR [--skip-titles "A,B"]
-      [--batch 6] [--state FILE] [--tmp DIR] [--min-free-gb 0.8]
+      [--batch 6] [--jobs 3] [--state FILE] [--tmp DIR] [--min-free-gb 0.8]
       [--verify-seconds 45] [--no-verify] [--dry-run]
 
 Resumable: titles already recorded as ok in the state TSV are skipped.
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 CLI = Path(__file__).resolve().parent.parent / "gdemu_card.py"
@@ -33,20 +35,13 @@ def run(cmd, timeout, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
 
 
-def title_idx(title, idx_map):
-    if title not in idx_map:
-        idx_map[title] = len(idx_map)
-    return idx_map[title]
-
-
-def prepare(title, names, src, tmp, verify, verify_seconds, idx_map):
-    """Fetch + convert one title's images. Returns (targets, notes) or (None, notes)."""
+def prepare(i, title, names, src, tmp, verify, verify_seconds):
+    """Fetch + convert one title's images. Returns (targets, notes); targets None on failure."""
     targets, notes = [], []
     for k, zname in enumerate(names):
-        ti = title_idx(title, idx_map)
-        zpath = tmp / f"{ti}_a{k}.7z"
-        ext = tmp / f"{ti}_x{k}"
-        out = tmp / f"{ti}_g{k}"
+        zpath = tmp / f"{i:03d}_a{k}.7z"
+        ext = tmp / f"{i:03d}_x{k}"
+        out = tmp / f"{i:03d}_g{k}"
         for d in (ext, out):
             shutil.rmtree(d, ignore_errors=True)
         zpath.unlink(missing_ok=True)
@@ -63,7 +58,11 @@ def prepare(title, names, src, tmp, verify, verify_seconds, idx_map):
                 cdis = list(ext.rglob("*.cdi"))
                 if not cdis:
                     notes.append("no cdi"); return None, notes
-                targets.append(str(cdis[0]))
+                cdi_dir = tmp / f"{i:03d}_c{k}"
+                shutil.rmtree(cdi_dir, ignore_errors=True)
+                cdi_dir.mkdir(parents=True)
+                shutil.copy(cdis[0], cdi_dir / cdis[0].name)
+                targets.append(str(cdi_dir))
             else:
                 cue = next(iter(sorted(ext.rglob("*.cue"))), None)
                 if cue is None:
@@ -101,11 +100,7 @@ def flush(card, pending, state_fh):
         state_fh.flush()
         print(f"{'OK  ' if ok else 'FAIL'} {title[:52]} ({len(names)} img) {note}", flush=True)
         for t in ts:
-            p = Path(t)
-            if p.is_dir():
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                p.unlink(missing_ok=True)
+            shutil.rmtree(t, ignore_errors=True)
     print(f"  batch of {len(pending)} saved in {time.time()-t0:.0f}s", flush=True)
 
 
@@ -116,6 +111,7 @@ def main():
     ap.add_argument("--ryzen-src", required=True, help="HOST:/path/dir holding the Redump .7z files")
     ap.add_argument("--skip-titles", default="", help="comma-separated titles to leave out")
     ap.add_argument("--batch", type=int, default=6, help="titles per add/save (default 6)")
+    ap.add_argument("--jobs", type=int, default=3, help="parallel conversions (default 3)")
     ap.add_argument("--state", help="state TSV (default: $GDEMU_WORK/candidates_added.tsv)")
     ap.add_argument("--tmp", help="temp folder (default: $GDEMU_WORK/cand_fetch)")
     ap.add_argument("--min-free-gb", type=float, default=0.8)
@@ -153,30 +149,38 @@ def main():
         return
 
     tmp.mkdir(parents=True, exist_ok=True)
-    idx_map = {}
-    pending = []
-    with open(state, "a" if state.exists() else "w") as fh:
+    pending, inflight, idx, stop = [], [], 0, False
+    with open(state, "a" if state.exists() else "w") as fh, \
+            ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:
         if not state.exists():
             fh.write("title\tz7\tstatus\tnote\n")
-        for i, (title, names) in enumerate(todo, 1):
-            free = shutil.disk_usage(card).free / 1e9
-            if free < a.min_free_gb:
-                print(f"STOP: {free:.2f} GB free on card (< {a.min_free_gb})", flush=True)
+        while True:
+            while (not stop and idx < len(todo) and len(inflight) < a.jobs + a.batch):
+                t, n = todo[idx]
+                idx += 1
+                inflight.append((ex.submit(prepare, idx, t, n, a.ryzen_src, tmp,
+                                           not a.no_verify, a.verify_seconds),
+                                 idx, t, n, time.time()))
+            if inflight:
+                fut, i, title, names, t0 = inflight.pop(0)
+                targets, notes = fut.result()
+                if targets is None:
+                    fh.write(f"{title}\t{';'.join(names)}\tfail\t{' | '.join(notes)}\n")
+                    fh.flush()
+                    print(f"[{i}/{len(todo)}] FAIL {title[:48]} {' | '.join(notes)}", flush=True)
+                else:
+                    print(f"[{i}/{len(todo)}] prepared {title[:48]} ({time.time()-t0:.0f}s)", flush=True)
+                    pending.append((title, names, targets, ""))
+            if len(pending) >= a.batch or (not inflight and pending and idx >= len(todo)):
+                free = shutil.disk_usage(card).free / 1e9
+                if free < a.min_free_gb:
+                    print(f"STOP: {free:.2f} GB free on card (< {a.min_free_gb})", flush=True)
+                    stop = True
+                else:
+                    flush(card, pending, fh)
+                    pending = []
+            if stop or (not inflight and idx >= len(todo) and not pending):
                 break
-            t0 = time.time()
-            targets, notes = prepare(title, names, a.ryzen_src, tmp,
-                                     not a.no_verify, a.verify_seconds, idx_map)
-            if targets is None:
-                fh.write(f"{title}\t{';'.join(names)}\tfail\t{' | '.join(notes)}\n")
-                fh.flush()
-                print(f"[{i}/{len(todo)}] FAIL {title[:48]} {' | '.join(notes)}", flush=True)
-                continue
-            print(f"[{i}/{len(todo)}] prepared {title[:48]} ({time.time()-t0:.0f}s)", flush=True)
-            pending.append((title, names, targets, ""))
-            if len(pending) >= a.batch:
-                flush(card, pending, fh)
-                pending = []
-        flush(card, pending, fh)
     print("ALL DONE, free GB:", round(shutil.disk_usage(card).free / 1e9, 2), flush=True)
 
 
