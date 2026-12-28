@@ -7,7 +7,8 @@ Subcommands
   covers    <card>              audit BOX.DAT / ICON.DAT artwork inside the menu image
   shrink    <card> [--apply]    shrink GDIs (pure Python GdiShrinker port, blacklist-aware)
   update    <card> [flags...]   rebuild the menu image + metadata (calls the C# GdmCli)
-  add       <card> <path>...    add games (folders, .gdi, .cdi, .zip/.rar/.7z)
+  add       <card> <path>...    add games (folders, .gdi, .cdi, Redump .cue/.bin, .zip/.rar/.7z)
+  convert   <cue|dir> [--out D] Redump GD-ROM CUE/BIN -> GDI folder (no card needed; --shrink --verify)
   remove    <card> <n,n,...>    remove items by SD number
   rename    <card> <ip|folder|file|tosec> [paths...]   (tosec: strip TOSEC tags from newly added items)
   sort      <card>              sort the list
@@ -154,6 +155,32 @@ def run_gdmcli(card: Path, extra: list[str]) -> int:
     cmd = [DOTNET, "GdmCli.dll", str(card), "--temp", str(WORK / "tmp")] + extra
     print(" ".join(cmd), file=sys.stderr)
     return subprocess.run(cmd, cwd=APP_DIR, env=env).returncode
+
+
+def run_gdmcli_standalone(extra: list[str]) -> int:
+    """Run GdmCli without a card path (e.g. --convert-cue)."""
+    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+               DOTNET_CLI_HOME=str(APP_DIR.parent.parent / "dotnet" / "home"))
+    cmd = [DOTNET, "GdmCli.dll"] + extra
+    print(" ".join(cmd), file=sys.stderr)
+    return subprocess.run(cmd, cwd=APP_DIR, env=env).returncode
+
+
+def replace_image(src: Path, out: Path) -> None:
+    """Copy the GDI + tracks from <out> over <src>, leaving every other file alone."""
+    g = gdi_path(src)
+    old_tracks = set()
+    if g:
+        try:
+            old_tracks = {t.filename for t in gdishrink.parse_gdi(g)}
+        except Exception:  # noqa: BLE001
+            pass
+    for f in list(src.iterdir()):
+        if f.is_file() and (f.name in old_tracks or (g and f.name.lower() == g.name.lower())):
+            f.unlink()
+    for f in out.iterdir():
+        if f.is_file():
+            shutil.copy2(f, src / f.name)
 
 
 # ---------------------------------------------------------------- commands
@@ -327,17 +354,7 @@ def cmd_shrink(args):
                 print("   BOOT FAILED - keeping original")
                 continue
         # replace only the old tracks + gdi, keep every sidecar (incl. shrunk.txt)
-        old_tracks = set()
-        try:
-            old_tracks = {t.filename for t in gdishrink.parse_gdi(g)}
-        except Exception:  # noqa: BLE001
-            pass
-        for f in list(src.iterdir()):
-            if f.is_file() and (f.name in old_tracks or f.name.lower() == g.name.lower()):
-                f.unlink()
-        for f in out.iterdir():
-            if f.is_file():
-                shutil.copy2(f, src / f.name)
+        replace_image(src, out)
         (src / "shrunk.txt").write_text("")
         shutil.rmtree(out)
 
@@ -361,7 +378,65 @@ def cmd_add(args):
     extra = ["--add"] + [str(Path(p).resolve()) for p in args.paths]
     if args.conversion_format:
         extra += ["--conversion-format", args.conversion_format]
+    if args.shrink:
+        extra.append("--shrink-new")
     sys.exit(run_gdmcli(card, extra))
+
+
+def cmd_convert(args):
+    """Redump GD-ROM CUE/BIN -> GDI folder (same converter the card manager uses)."""
+    src = Path(args.source).expanduser().resolve()
+    if src.is_dir():
+        cues = sorted(src.glob("*.cue"))
+        if not cues:
+            sys.exit(f"no .cue file in {src}")
+        cue = cues[0]
+        if len(cues) > 1:
+            print(f"note: {len(cues)} .cue files, using {cue.name}", file=sys.stderr)
+    else:
+        cue = src
+    if cue.suffix.lower() != ".cue":
+        sys.exit(f"expected a .cue file or a folder holding one: {cue}")
+    if not cue.is_file():
+        sys.exit(f"not found: {cue}")
+
+    out = Path(args.out).expanduser().resolve() if args.out else (WORK / "converted" / cue.stem)
+    if out.exists() and any(out.iterdir()):
+        if not args.force:
+            sys.exit(f"output folder not empty: {out} (use --force to overwrite)")
+        shutil.rmtree(out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    rc = run_gdmcli_standalone(["--convert-cue", str(cue), str(out)])
+    if rc != 0:
+        sys.exit(rc)
+    g = gdi_path(out)
+    if not g:
+        sys.exit(f"converter returned 0 but there is no .gdi in {out}")
+    print(f"GDI: {out}/{g.name} ({folder_size(out)/1e9:.2f} GB)")
+
+    if args.shrink:
+        tmp = out.parent / (out.name + ".shrink")
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        tmp.mkdir(parents=True)
+        ok, msg = gdishrink.shrink(g, tmp)
+        print("  " + msg.strip()[:200])
+        if not ok:
+            shutil.rmtree(tmp)
+            sys.exit("shrink failed - GDI left unshrunk")
+        if args.verify:
+            shot = WORK / "shots" / f"{out.name}.png"
+            shot.parent.mkdir(parents=True, exist_ok=True)
+            brc, misses = boot_test(tmp / g.name, shot, args.verify_seconds)
+            print(f"   boot rc={brc} read_misses={misses} shot={shot}")
+            if brc != 0:
+                shutil.rmtree(tmp)
+                sys.exit("boot failed - GDI left unshrunk")
+        replace_image(out, tmp)
+        (out / "shrunk.txt").write_text("")
+        shutil.rmtree(tmp)
+        print(f"   shrunk: {folder_size(out)/1e9:.2f} GB")
 
 
 def cmd_remove(args):
@@ -548,7 +623,17 @@ def main():
 
     p = sub.add_parser("add"); p.add_argument("card"); p.add_argument("paths", nargs="+")
     p.add_argument("--conversion-format", choices=["ccd", "cdi"])
+    p.add_argument("--shrink", action="store_true", help="shrink newly added GDIs while copying (EnableGDIShrink)")
     p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("convert", help="Redump GD-ROM CUE/BIN -> GDI folder (no card needed)")
+    p.add_argument("source", help=".cue file or folder containing one")
+    p.add_argument("--out", help="output folder (default: $GDEMU_WORK/gdemu-cli/converted/<cue stem>)")
+    p.add_argument("--force", action="store_true", help="overwrite a non-empty output folder")
+    p.add_argument("--shrink", action="store_true", help="shrink the converted GDI in place")
+    p.add_argument("--verify", action="store_true", help="with --shrink: boot-test in Flycast first")
+    p.add_argument("--verify-seconds", type=int, default=45)
+    p.set_defaults(func=cmd_convert)
 
     p = sub.add_parser("remove"); p.add_argument("card"); p.add_argument("numbers")
     p.set_defaults(func=cmd_remove)

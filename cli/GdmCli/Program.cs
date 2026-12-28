@@ -225,9 +225,35 @@ Menu options (openMenu DEFAULTS.INI / BGM.ADP):
   --no-bgm                   Disable background music
   --serial-warning           Show the serial-on-SD warning
 
+Standalone (no card needed):
+  --convert-cue <cue> <outdir>
+                             Convert a Redump GD-ROM CUE/BIN to a GDI folder
+                             (disc.gdi + track files), same code path the
+                             card manager uses when adding a .cue
+
 Other:
   --verbose / --quiet        Print (or silence) dependency-manager dialog calls
 ");
+        }
+
+        // Convert a Redump GD-ROM CUE/BIN dump to a GDI folder without touching a card.
+        // Same GdiConverter the card manager uses when a .cue is added to the list.
+        static async Task<int> ConvertCueToGdi(string cuePath, string outDir)
+        {
+            cuePath = Path.GetFullPath(cuePath);
+            outDir = Path.GetFullPath(outDir);
+            if (!File.Exists(cuePath)) { Console.Error.WriteLine("[convert] cue not found: " + cuePath); return 2; }
+            if (!GdiConverter.IsGdRomCue(cuePath))
+            {
+                Console.Error.WriteLine("[convert] not a GD-ROM CUE/BIN (no HIGH-DENSITY AREA comment): " + cuePath);
+                return 3;
+            }
+            Directory.CreateDirectory(outDir);
+            Console.Error.WriteLine($"[convert] {cuePath} -> {outDir}");
+            var (ok, msg) = await GdiConverter.ConvertToGdi(cuePath, outDir);
+            if (!ok) { Console.Error.WriteLine("[convert] FAILED: " + msg); return 1; }
+            Console.Error.WriteLine("[convert] OK " + msg);
+            return 0;
         }
 
         static async Task<int> Main(string[] args)
@@ -250,6 +276,7 @@ Other:
             bool artOverwrite = false;
             string menuStyle = null, theme = null, bgm = null;
             bool noBgm = false, serialWarning = false;
+            string convertCue = null, convertOut = null;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -307,11 +334,14 @@ Other:
                     case "--bgm": bgm = args[++i]; break;
                     case "--no-bgm": noBgm = true; break;
                     case "--serial-warning": serialWarning = true; break;
+                    case "--convert-cue": convertCue = args[++i]; convertOut = args[++i]; break;
                     default:
                         if (args[i].StartsWith("--")) { Console.Error.WriteLine("unknown option " + args[i]); return 2; }
                         card = args[i]; break;
                 }
             }
+            if (convertCue != null)
+                return await ConvertCueToGdi(convertCue, convertOut);
             if (card == null) { Usage(); return 2; }
             card = Path.GetFullPath(card);
             if (!Directory.Exists(card)) { Console.Error.WriteLine("card path not found: " + card); return 2; }

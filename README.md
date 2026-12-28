@@ -29,7 +29,8 @@ headless, plus a pure-Python shrinker that is byte-identical to the official one
 | Card audit | `inspect` (sizes, sidecars, shrink/blacklist status), `verify` (sidecars, track files present and sized, `(serial, disc)` duplicates, `DISCLIST.TXT`), `covers` (BOX.DAT / ICON.DAT presence and non-blank check) |
 | GDI Shrink | `shrink` — pure-Python port of `GdiShrinker.cs`, blacklist-aware, dry-run by default, verifies the last file after writing |
 | Menu build | `update` — rebuilds the openMenu (or gdMenu) image, `OPENMENU.INI`, `DISCLIST.TXT/XLSX`, `GDEMU.ini` through the bundle's own `Manager.Save()` |
-| Library | `add` (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`), `remove`, `rename` (from IP.BIN / folder / file / TOSEC-stripped), `sort`, `scan-metadata`, `migrate-discdb` |
+| Conversion | `convert <cue\|dir>` — Redump GD-ROM CUE/BIN → GDI folder without touching a card (same `GdiConverter` the card manager uses); `--shrink --verify` shrinks and boot-tests it on the spot |
+| Library | `add` (folders, `.gdi`, `.cdi`, Redump `.cue/.bin`, `.zip/.rar/.7z`; `--shrink` shrinks while copying), `remove`, `rename` (from IP.BIN / folder / file / TOSEC-stripped), `sort`, `scan-metadata`, `migrate-discdb` |
 | Patches | `patch --vga/--vga-existing/--region/--region-existing` (VGA + region-free patches), `--conversion-format ccd\|cdi` for audio-CD/VCD/PS1 conversions |
 | Artwork | `art --export <dir>` / `art --import <dir>` (BOX.DAT / META.DAT entries, PNG) |
 | Folder art | `folder-art list`, `folder-art set <path> <png>`, `folder-art delete <path>` (openMenu Folders view, `FOLDRART.DAT` / `FOLDRART.MAP`) |
@@ -108,7 +109,8 @@ export GDEMU_DOTNET=dotnet
 | `covers <card>` | Parse `BOX.DAT`/`ICON.DAT` inside the menu image; every game present and non-blank |
 | `shrink <card> [--apply] [--force] [--only 02,05]` | Shrink GDIs with the Python `GdiShrinker` port (dry-run by default) |
 | `update <card> [--menu openmenu\|gdmenu] [--shrink] [--list] [flags…]` | Rebuild the menu image + metadata via `GdmCli` |
-| `add <card> <path>…` | Add games (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`) |
+| `add <card> <path>… [--shrink]` | Add games (folders, `.gdi`, `.cdi`, Redump `.cue/.bin`, `.zip/.rar/.7z`); a Redump GD-ROM `.cue` is converted to GDI on save, `--shrink` shrinks new GDIs while copying |
+| `convert <cue\|dir> [--out D] [--force] [--shrink] [--verify] [--verify-seconds N]` | Redump GD-ROM CUE/BIN → GDI folder (no card involved); `--shrink` shrinks in place, `--verify` boot-tests the shrunk image in Flycast first |
 | `remove <card> <n,n,…>` | Remove items by SD number |
 | `rename <card> <ip\|folder\|file\|tosec> [paths…]` | Rename titles from IP.BIN, folder name or file name; `tosec` strips TOSEC tags from the folder name of items added in the same run (pass paths to add them first) |
 | `sort <card>` | Sort the list |
@@ -211,11 +213,11 @@ Pitfalls worth knowing (they cost us hours):
   release from GitHub and overlays the app folder, optionally preserving DATs, themes,
   cheats and settings. The card-side part (rebuilding the openMenu image) is covered by
   `update`; the app-side self-update is not.
-- **Standalone image conversion**: converting a `.cue`/`.chd`/Redump dump without adding
-  it to a card. Conversion still happens automatically during `add` + `update`
-  (`--conversion-format ccd|cdi` selects the target for audio-CD/VCD/PS1 images).
-- **Disc image conversion tools** (`Redump2CdiConverter`, `ChdConverter`,
-  `Cue2CdiConverter`, `Cue2CcdConverter`) are only reachable through `add`/`update`.
+- **CHD and CD-ROM conversions**: `convert` covers Redump **GD-ROM** CUE/BIN → GDI (the
+  same `GdiConverter` the card manager uses). `ChdConverter`, `Redump2CdiConverter`,
+  `Cue2CdiConverter` and `Cue2CcdConverter` (CHD input, CD-ROM/audio-CD/VCD/PS1 → CDI or
+  CCD) are only reachable through `add`/`update` (`--conversion-format ccd|cdi` picks the
+  target). A CD-ROM `.cue` is still converted to CDI automatically when added.
 
 ## Credits
 
