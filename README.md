@@ -209,5 +209,5 @@ Pitfalls worth knowing (they cost us hours):
 
 ## License
 
-MIT — see [LICENSE](LICENSE). `tools/dctool/` keeps its own license (see
-`tools/dctool/LICENSE`).
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) — see [LICENSE](LICENSE).
+`tools/dctool/` keeps its own license (see `tools/dctool/LICENSE`).
