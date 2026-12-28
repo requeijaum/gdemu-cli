@@ -26,7 +26,7 @@ headless, plus a pure-Python shrinker that is byte-identical to the official one
 
 | Area | What you get |
 |------|--------------|
-| Card audit | `inspect` (sizes, sidecars, shrink/blacklist status), `verify` (sidecars, `(serial, disc)` duplicates, `DISCLIST.TXT`), `covers` (BOX.DAT / ICON.DAT presence and non-blank check) |
+| Card audit | `inspect` (sizes, sidecars, shrink/blacklist status), `verify` (sidecars, track files present and sized, `(serial, disc)` duplicates, `DISCLIST.TXT`), `covers` (BOX.DAT / ICON.DAT presence and non-blank check) |
 | GDI Shrink | `shrink` — pure-Python port of `GdiShrinker.cs`, blacklist-aware, dry-run by default, verifies the last file after writing |
 | Menu build | `update` — rebuilds the openMenu (or gdMenu) image, `OPENMENU.INI`, `DISCLIST.TXT/XLSX`, `GDEMU.ini` through the bundle's own `Manager.Save()` |
 | Library | `add` (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`), `remove`, `rename` (from IP.BIN / folder / file / TOSEC-stripped), `sort`, `scan-metadata`, `migrate-discdb` |
@@ -41,7 +41,7 @@ headless, plus a pure-Python shrinker that is byte-identical to the official one
 
 - Python 3.10+ (stdlib only — no pip installs)
 - `7z` (p7zip) for archives and backups
-- .NET SDK 10 for `GdmCli` (only needed for `update`/`add`/`remove`/`rename`/`sort`/`art`/`menu`)
+- .NET SDK 10 for `GdmCli` (needed for `update`/`add`/`remove`/`rename`/`sort`/`art`/`menu`/`patch`/`migrate-discdb`/`themes`/`folder-art`)
 - The bundle: `GDMENUCardManager.v<ver>-ateam-linux-x64.tar.gz` from the
   [releases page](https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle/releases)
   (provides `GDMENUCardManager.Core.dll`, `GdmCli` host, `gdishrink_blacklist.txt`, `gamedb.json`)
@@ -104,13 +104,13 @@ export GDEMU_DOTNET=dotnet
 | Command | Description |
 |---------|-------------|
 | `inspect <card> [--json]` | List folders, sidecars, sizes, shrink/blacklist flags |
-| `verify <card>` | Sidecars present, `(serial, disc)` duplicates, names in `DISCLIST.TXT` |
+| `verify <card>` | Sidecars present, track files exist and match the GDI, `(serial, disc)` duplicates, names in `DISCLIST.TXT` |
 | `covers <card>` | Parse `BOX.DAT`/`ICON.DAT` inside the menu image; every game present and non-blank |
 | `shrink <card> [--apply] [--force] [--only 02,05]` | Shrink GDIs with the Python `GdiShrinker` port (dry-run by default) |
 | `update <card> [--menu openmenu\|gdmenu] [--shrink] [--list] [flags…]` | Rebuild the menu image + metadata via `GdmCli` |
 | `add <card> <path>…` | Add games (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`) |
 | `remove <card> <n,n,…>` | Remove items by SD number |
-| `rename <card> <ip\|folder\|file\|tosec>` | Rename titles from IP.BIN, folder name, file name, or file/folder name with TOSEC suffixes stripped |
+| `rename <card> <ip\|folder\|file\|tosec> [paths…]` | Rename titles from IP.BIN, folder name or file name; `tosec` strips TOSEC tags from the folder name of items added in the same run (pass paths to add them first) |
 | `sort <card>` | Sort the list |
 | `patch <card> [--vga] [--vga-existing] [--region] [--region-existing]` | Apply VGA / region-free patches |
 | `migrate-discdb <card>` | Create `DISCDB.JSON` on the card (one-time migration) |

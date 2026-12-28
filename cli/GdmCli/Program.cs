@@ -202,7 +202,8 @@ Items:
   --sort                     Sort the list (SortList)
   --rename <ip|folder|file|tosec>
                              Rename titles from IP.BIN, folder name, file name,
-                             or file/folder name with TOSEC suffixes stripped
+                             or (tosec) from the folder name with TOSEC suffixes
+                             stripped — only for items added in the same run
   --scan-metadata            Scan IP.BIN metadata for items that need it
   --migrate-discdb           Create DISCDB.JSON on the card (one-time migration)
 
@@ -404,8 +405,13 @@ Other:
 
             if (renameTosec)
             {
-                var n = await m.BatchRenameItems(true, true, false, true);
+                // Same defaults as the GUI's Batch Rename dialog: only items not yet on
+                // the card (SdNumber == 0), name taken from the folder, TOSEC tags stripped.
+                // On-card folders are numbered (02, 03...) so renaming from them is useless.
+                var n = await m.BatchRenameItems(true, false, true, true);
                 Console.Error.WriteLine($"[rename] tosec applied to {n} item(s)");
+                if (n == 0)
+                    Console.Error.WriteLine("[rename] nothing to rename: --rename tosec only touches items added in the same run (use --add <dir> --rename tosec)");
             }
 
             if (migrateDiscDb)
@@ -432,6 +438,8 @@ Other:
             if (folderArtCmd != null)
             {
                 var fa = m.FolderArtDat;
+                // openMenu hashes the exact string written to OPENMENU.INI (backslash separators)
+                if (folderArtPath != null) folderArtPath = folderArtPath.Replace('/', '\\');
                 if (folderArtCmd == "list")
                 {
                     var paths = m.GetAllFolderArtPaths();

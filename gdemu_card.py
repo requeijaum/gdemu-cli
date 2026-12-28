@@ -9,7 +9,7 @@ Subcommands
   update    <card> [flags...]   rebuild the menu image + metadata (calls the C# GdmCli)
   add       <card> <path>...    add games (folders, .gdi, .cdi, .zip/.rar/.7z)
   remove    <card> <n,n,...>    remove items by SD number
-  rename    <card> <ip|folder|file|tosec>
+  rename    <card> <ip|folder|file|tosec> [paths...]   (tosec: strip TOSEC tags from newly added items)
   sort      <card>              sort the list
   patch     <card> [--vga] [--vga-existing] [--region] [--region-existing]
   migrate-discdb <card>         create DISCDB.JSON on the card (one-time)
@@ -58,7 +58,9 @@ DOTNET = os.environ.get("GDEMU_DOTNET", "dotnet")
 WORK = Path(os.environ.get("GDEMU_WORK", tempfile.gettempdir())) / "gdemu-cli"
 FLYCAST = os.environ.get("FLYCAST", "/media/rafaelfrequiao/SSD500/vf_data/flycast/build/flycast")
 SIDECARS = ("name.txt", "serial.txt", "disc.txt", "type.txt", "region.txt",
-            "vga.txt", "version.txt", "date.txt", "folder.txt")
+            "vga.txt", "version.txt", "date.txt", "folder.txt", "shrunk.txt",
+            "folder_alt1.txt", "folder_alt2.txt", "folder_alt3.txt",
+            "folder_alt4.txt", "folder_alt5.txt")
 
 
 # ---------------------------------------------------------------- helpers
@@ -145,13 +147,11 @@ def info(folder: Path, blacklist: set[str]) -> dict:
             "blacklisted": is_blacklisted(read_text(folder / "serial.txt"), blacklist)}
 
 
-def run_gdmcli(card: Path, extra: list[str], list_only: bool = False) -> int:
+def run_gdmcli(card: Path, extra: list[str]) -> int:
     env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
                DOTNET_CLI_HOME=str(APP_DIR.parent.parent / "dotnet" / "home"))
     WORK.mkdir(parents=True, exist_ok=True)
     cmd = [DOTNET, "GdmCli.dll", str(card), "--temp", str(WORK / "tmp")] + extra
-    if list_only:
-        cmd.append("--list")
     print(" ".join(cmd), file=sys.stderr)
     return subprocess.run(cmd, cwd=APP_DIR, env=env).returncode
 
@@ -183,6 +183,26 @@ def cmd_verify(args):
     for r in rows:
         if not r["gdi"]:
             problems.append(f"{r['folder']}: no .gdi")
+        else:
+            try:
+                tracks = gdishrink.parse_gdi(card / r["folder"] / r["gdi"])
+            except Exception as e:  # noqa: BLE001
+                tracks = []
+                problems.append(f"{r['folder']}: unreadable disc.gdi ({e})")
+            for i, t in enumerate(tracks):
+                f = card / r["folder"] / t.filename
+                if not f.exists():
+                    problems.append(f"{r['folder']}: track {t.number} missing ({t.filename})")
+                    continue
+                got = f.stat().st_size
+                if got % t.sector_size:
+                    problems.append(f"{r['folder']}: track {t.number} size {got} is not a "
+                                    f"multiple of {t.sector_size}")
+                if i + 1 < len(tracks) and tracks[i + 1].lba > t.lba:
+                    span = (tracks[i + 1].lba - t.lba) * t.sector_size
+                    if got > span:
+                        problems.append(f"{r['folder']}: track {t.number} is {got} bytes, "
+                                        f"larger than its LBA span ({span})")
         if not r["name"]:
             problems.append(f"{r['folder']}: no name.txt")
         if not r["serial"]:
@@ -298,13 +318,19 @@ def cmd_shrink(args):
             print("  FAILED:", msg[:200])
             continue
         print("  ", msg[:200])
-        # replace folder contents, keep sidecars
+        # replace only the old tracks + gdi, keep every sidecar (incl. shrunk.txt)
+        old_tracks = set()
+        try:
+            old_tracks = {t.filename for t in gdishrink.parse_gdi(g)}
+        except Exception:  # noqa: BLE001
+            pass
         for f in list(src.iterdir()):
-            if f.is_file() and f.name.lower() not in SIDECARS:
+            if f.is_file() and (f.name in old_tracks or f.name.lower() == g.name.lower()):
                 f.unlink()
         for f in out.iterdir():
             if f.is_file():
                 shutil.copy2(f, src / f.name)
+        (src / "shrunk.txt").write_text("")
         shutil.rmtree(out)
 
 
@@ -337,7 +363,10 @@ def cmd_remove(args):
 
 def cmd_rename(args):
     card = find_card(args.card)
-    sys.exit(run_gdmcli(card, ["--rename", args.by]))
+    extra = ["--rename", args.by]
+    if args.by == "tosec" and args.paths:
+        extra = ["--add"] + [str(Path(p).resolve()) for p in args.paths] + extra
+    sys.exit(run_gdmcli(card, extra))
 
 
 def cmd_patch(args):
@@ -510,6 +539,7 @@ def main():
     p.set_defaults(func=cmd_remove)
 
     p = sub.add_parser("rename"); p.add_argument("card"); p.add_argument("by", choices=["ip", "folder", "file", "tosec"])
+    p.add_argument("paths", nargs="*", help="with 'tosec': folders/files to add first")
     p.set_defaults(func=cmd_rename)
 
     p = sub.add_parser("patch"); p.add_argument("card")
