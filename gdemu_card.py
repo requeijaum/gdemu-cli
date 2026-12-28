@@ -21,6 +21,7 @@ Subcommands
   boot-test <disc.gdi>          boot a disc image headless in Flycast and screenshot it
   psdb      <serial>            look a serial up in the bundle's PlayStation gamedb.json
   backup    <card> <dst>        7z each folder to <dst>
+  identify  <card|folder|.gdi|.cue>  hash tracks and match against TOSEC + Redump blobs
 
 Card layout (openMenu Virtual Folder Bundle):
   01/            openMenu image (disc.gdi + tracks)
@@ -598,6 +599,144 @@ def cmd_backup(args):
                        check=False)
 
 
+# ---------------------------------------------------- dataset hash lookup
+TOSEC_BLOB = APP_DIR / "tosec_dc.bin"
+REDUMP_BLOB = Path(os.environ.get("GDEMU_REDUMP_BLOB",
+                                  str(WORK.parent / "dats" / "redump_dc.bin")))
+
+
+def _load_blobs():
+    """{label: {t1_crc32: entry}} for whichever blobs exist."""
+    sys.path.insert(0, str(HERE / "tools"))
+    import dcblob  # noqa: E402
+    out = {}
+    for label, p in (("tosec", TOSEC_BLOB), ("redump", REDUMP_BLOB)):
+        if p.is_file():
+            out[label] = dcblob.read_blob(p)
+    return out
+
+
+def _file_hashes(p: Path) -> tuple[int, str, int]:
+    import hashlib
+    import zlib
+    crc = 0
+    h = hashlib.md5()
+    n = 0
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            crc = zlib.crc32(chunk, crc)
+            h.update(chunk)
+            n += len(chunk)
+    return crc & 0xFFFFFFFF, h.hexdigest(), n
+
+
+def _tracks_from_cue(cue: Path) -> list[dict]:
+    tracks, fname = [], None
+    for line in cue.read_text(errors="replace").splitlines():
+        s = line.strip()
+        m = re.match(r'FILE\s+"(.+?)"\s+\S+', s)
+        if m:
+            fname = m.group(1)
+            continue
+        m = re.match(r"TRACK\s+(\d+)\s+(\S+)", s)
+        if m and fname:
+            p = cue.parent / fname
+            if not p.is_file():
+                raise SystemExit(f"track file missing: {p}")
+            crc, md5, size = _file_hashes(p)
+            tracks.append({"track": int(m.group(1)), "is_data": not m.group(2).upper().startswith("AUDIO"),
+                           "size": size, "crc32": crc, "md5": md5, "file": p.name})
+    return tracks
+
+
+def _tracks_from_gdi(gdi: Path) -> list[dict]:
+    out = []
+    for t in gdishrink.parse_gdi(gdi):
+        p = gdi.parent / t.filename
+        if not p.is_file():
+            raise SystemExit(f"track file missing: {p}")
+        crc, md5, size = _file_hashes(p)
+        out.append({"track": t.number, "is_data": t.type == 4, "sector": t.sector_size,
+                    "size": size, "crc32": crc, "md5": md5, "file": p.name})
+    return out
+
+
+def _compare(tracks: list[dict], entry: dict) -> tuple[int, int, str]:
+    """(matched, total, detail) between the image's tracks and a blob entry."""
+    by = {t["track"]: t for t in entry["tracks"]}
+    matched, diffs = 0, []
+    for t in tracks:
+        e = by.get(t["track"])
+        if e and e["crc32"] == t["crc32"] and e["size"] == t["size"]:
+            matched += 1
+        elif e:
+            diffs.append(f"t{t['track']} {t['size']}/{e['size']}")
+        else:
+            diffs.append(f"t{t['track']} extra")
+    extra = [n for n in by if n not in {t["track"] for t in tracks}]
+    if extra:
+        diffs.append("missing " + ",".join(f"t{n}" for n in extra))
+    detail = " ".join(diffs[:4]) + (" ..." if len(diffs) > 4 else "")
+    return matched, max(len(tracks), len(entry["tracks"])), detail
+
+
+def _identify_tracks(tracks: list[dict], blobs: dict) -> list[str]:
+    key = tracks[0]["crc32"] if tracks else None
+    lines = []
+    for label, blob in blobs.items():
+        e = blob.get(key)
+        if not e:
+            lines.append(f"{label}: -")
+            continue
+        m, tot, detail = _compare(tracks, e)
+        tag = "EXACT" if m == tot else f"{m}/{tot}"
+        lines.append(f"{label}: {tag} {e['name']}" + (f" [{detail}]" if detail else ""))
+    return lines
+
+
+def cmd_identify(args):
+    """Hash the tracks of a card/folder/cue and look them up in TOSEC/Redump blobs."""
+    blobs = _load_blobs()
+    if not blobs:
+        sys.exit(f"no hash blob found (tosec: {TOSEC_BLOB}, redump: {REDUMP_BLOB})")
+    print("blobs:", ", ".join(f"{k}={len(v)} discs" for k, v in blobs.items()))
+    for arg in args.targets:
+        p = Path(arg).expanduser().resolve()
+        items = []
+        if p.is_dir():
+            if (p / "disc.gdi").is_file() or gdi_path(p):
+                items.append((p.name, p))
+            elif list(p.glob("*.cue")):
+                items.append((p.name, p))
+            else:
+                for f in folders(p):
+                    if gdi_path(f):
+                        items.append((f.name, f))
+        elif p.is_file() and p.suffix.lower() in (".gdi", ".cue"):
+            items.append((p.stem, p.parent))
+        else:
+            sys.exit(f"nothing to identify: {p}")
+        for label, folder in items:
+            if is_shrunk(folder):
+                print(f"\n{label} [shrunk: tracks are 2048-byte, not comparable with 2352 DAT hashes]")
+                continue
+            g = gdi_path(folder)
+            cue = next(iter(sorted(folder.glob("*.cue"))), None) if not g else None
+            try:
+                if g:
+                    tracks = _tracks_from_gdi(g)
+                    kind = "GDI" + (" (shrunk: hashes not comparable)" if is_shrunk(folder) else "")
+                else:
+                    tracks = _tracks_from_cue(cue)
+                    kind = "CUE/BIN"
+            except SystemExit as e:
+                print(f"{label}: {e}")
+                continue
+            print(f"\n{label} [{kind}] {len(tracks)} tracks")
+            for line in _identify_tracks(tracks, blobs):
+                print("   ", line)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -686,6 +825,10 @@ def main():
 
     p = sub.add_parser("backup"); p.add_argument("card", nargs="?"); p.add_argument("dst")
     p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("identify", help="hash tracks and look them up in the TOSEC/Redump blobs")
+    p.add_argument("targets", nargs="+", help="card, folder, .gdi or .cue")
+    p.set_defaults(func=cmd_identify)
 
     args = ap.parse_args()
     args.func(args)

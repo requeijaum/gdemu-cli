@@ -123,9 +123,31 @@ export GDEMU_DOTNET=dotnet
 | `boot-test <disc.gdi> [--seconds N] [--shot file]` | Headless Flycast boot test + screenshot |
 | `psdb <serial>` | Look a serial up in the bundle's PlayStation `gamedb.json` |
 | `backup <card> <dst>` | 7z each folder to `<dst>` |
+| `identify <card\|folder\|.gdi\|.cue>…` | Hash the tracks (CRC32 + MD5) and look the disc up in the TOSEC and Redump hash blobs |
 
 `update` passes any unknown flag straight to `GdmCli` (`--fat-sort`, `--no-blacklist`,
 `--no-lock-check`, `--shrink-new`, `--scan-metadata`, `--export-art`, …).
+
+## Hash blobs (TOSEC / Redump)
+
+Two small binary indexes (format `UDPT`, see `tools/dcblob.py`) hold per-track CRC32/MD5/size:
+
+- `tosec_dc.bin` ships with the bundle: 1538 TOSEC Dreamcast entries. The bundle uses it
+  while converting a Redump GD-ROM `.cue` to rebuild the TOSEC-byte-exact GDI tracks
+  (`RedumpReconstructor`: pregap/leadout offsets). Its data tracks usually match Redump,
+  the audio tracks do not — a Redump CUE converted by `convert` therefore hashes EXACT
+  against TOSEC, not against Redump.
+- `redump_dc.bin` is built from the Redump Logiqx DAT (1336 discs from 2020-07-11):
+
+```bash
+python3 tools/dcblob.py build-redump <Sega - Dreamcast - Datfile.dat> "$GDEMU_WORK/dats/redump_dc.bin" \
+        "$GDEMU_APP_DIR/tosec_dc.bin"
+```
+
+`identify` prints, per track set, the entry name and `EXACT` or `<matched>/<total>`
+with the first diverging tracks (`t2 1589952/1237152` = my size / DAT size).
+Shrunk GDIs are skipped: their data tracks are 2048-byte sectors and cannot match the
+2352-byte DAT hashes. `identify` accepts a card, a folder, a `disc.gdi` or a `.cue`.
 
 ## GDI Shrink — what it does and what to watch for
 
@@ -183,6 +205,7 @@ GDEMU.ini      GDEMU config
 | `GDEMU_APP_DIR` | `/media/$USER/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.4-ateam-linux-x64` | Bundle folder with `GDMENUCardManager.Core.dll`, `GdmCli.dll`, `gdishrink_blacklist.txt` |
 | `GDEMU_DOTNET` | `dotnet` | dotnet executable |
 | `GDEMU_WORK` | `$TMPDIR/gdemu-cli` | Scratch folder for shrink/update temp files |
+| `GDEMU_REDUMP_BLOB` | `$GDEMU_WORK/../dats/redump_dc.bin` | Redump hash index used by `identify` (built with `tools/dcblob.py build-redump`) |
 | `FLYCAST` | `/media/$USER/SSD500/vf_data/flycast/build/flycast` | Flycast binary for `boot-test` |
 | `FLYCAST_CONFIG_DIR` | – | Sets `XDG_CONFIG_HOME` for Flycast (BIOS path lives in `emu.cfg`) |
 | `GDMCLI_7Z` | `7z` | 7z binary used by `GdmCli` for archives |
