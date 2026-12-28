@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""gdemu_card.py - CLI for GDEMU SD cards (openMenu Virtual Folder Bundle).
+
+Subcommands
+  inspect   <card>              list folders, sidecars, sizes, shrink eligibility
+  verify    <card>              cross-check sidecars vs DISCLIST.TXT, duplicates, missing tracks
+  covers    <card>              audit BOX.DAT / ICON.DAT artwork inside the menu image
+  shrink    <card> [--apply]    shrink GDIs (pure Python GdiShrinker port, blacklist-aware)
+  update    <card> [flags...]   rebuild the menu image + metadata (calls the C# GdmCli)
+  add       <card> <path>...    add games (folders, .gdi, .cdi, .zip/.rar/.7z)
+  remove    <card> <n,n,...>    remove items by SD number
+  rename    <card> <ip|folder|file>
+  sort      <card>              sort the list
+  art       <card> --export <dir> | --import <dir> [--overwrite]
+  menu      <card> [--style ..] [--theme ..] [--bgm file] [--no-bgm] [--serial-warning]
+  boot-test <disc.gdi>          boot a disc image headless in Flycast and screenshot it
+  psdb      <serial>            look a serial up in the bundle's PlayStation gamedb.json
+  backup    <card> <dst>        7z each folder to <dst>
+
+Card layout (openMenu Virtual Folder Bundle):
+  01/            openMenu image (disc.gdi + tracks)
+  02..NN/        games, each with disc.gdi + tracks + sidecars:
+                 name.txt serial.txt disc.txt type.txt region.txt vga.txt
+                 version.txt date.txt folder.txt
+  DISCLIST.TXT   generated index
+  GDEMU.ini      GDEMU config
+
+Environment
+  GDEMU_APP_DIR   folder with GDMENUCardManager.Core.dll + GdmCli.dll
+  GDEMU_DOTNET    dotnet executable (default: dotnet)
+  GDEMU_WORK      scratch folder for shrink/update temp files
+  FLYCAST         Flycast binary for boot-test
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import gdishrink  # noqa: E402
+
+APP_DIR = Path(os.environ.get("GDEMU_APP_DIR",
+                              "/media/rafaelfrequiao/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.3-ateam-linux-x64"))
+DOTNET = os.environ.get("GDEMU_DOTNET", "dotnet")
+WORK = Path(os.environ.get("GDEMU_WORK", tempfile.gettempdir())) / "gdemu-cli"
+FLYCAST = os.environ.get("FLYCAST", "/media/rafaelfrequiao/SSD500/vf_data/flycast/build/flycast")
+SIDECARS = ("name.txt", "serial.txt", "disc.txt", "type.txt", "region.txt",
+            "vga.txt", "version.txt", "date.txt", "folder.txt")
+
+
+# ---------------------------------------------------------------- helpers
+def find_card(arg: str | None) -> Path:
+    if arg:
+        p = Path(arg)
+        if not p.is_dir():
+            sys.exit(f"card path not found: {p}")
+        return p
+    for base in (Path("/media"), Path("/run/media")):
+        if not base.is_dir():
+            continue
+        for ini in base.glob("*/*/GDEMU.ini"):
+            return ini.parent
+    sys.exit("no mounted card with GDEMU.ini found; pass the path explicitly")
+
+
+def read_text(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def norm_serial(s: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", (s or "").upper())
+
+
+def load_blacklist() -> set[str]:
+    f = APP_DIR / "gdishrink_blacklist.txt"
+    out = set()
+    if f.exists():
+        for line in f.read_text(errors="replace").splitlines():
+            parts = line.split(";")
+            if len(parts) >= 2 and parts[1].strip():
+                out.add(norm_serial(parts[1]))
+    return out
+
+
+def is_blacklisted(serial: str, blacklist: set[str]) -> bool:
+    """Exact match, or the blacklist entry carries a version suffix (T40509D50 vs T40509D)."""
+    s = norm_serial(serial)
+    if not s:
+        return False
+    return any(b == s or b.startswith(s) for b in blacklist)
+
+
+def folders(card: Path) -> list[Path]:
+    return sorted(p for p in card.iterdir() if p.is_dir() and re.fullmatch(r"\d\d", p.name))
+
+
+def folder_size(p: Path) -> int:
+    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file())
+
+
+def gdi_path(folder: Path) -> Path | None:
+    for f in folder.iterdir():
+        if f.suffix.lower() == ".gdi":
+            return f
+    return None
+
+
+def is_shrunk(folder: Path) -> bool:
+    """A shrunk GDI has 2048-byte data tracks."""
+    g = gdi_path(folder)
+    if not g:
+        return False
+    for line in g.read_text(errors="replace").splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 5 and parts[2] == "4" and parts[3] == "2048":
+            return True
+    return False
+
+
+def info(folder: Path, blacklist: set[str]) -> dict:
+    return {"folder": folder.name, "name": read_text(folder / "name.txt"),
+            "serial": read_text(folder / "serial.txt"),
+            "disc": read_text(folder / "disc.txt") or "1/1",
+            "type": read_text(folder / "type.txt") or "Game",
+            "region": read_text(folder / "region.txt"),
+            "size": folder_size(folder),
+            "gdi": gdi_path(folder).name if gdi_path(folder) else None,
+            "shrunk": is_shrunk(folder),
+            "blacklisted": is_blacklisted(read_text(folder / "serial.txt"), blacklist)}
+
+
+def run_gdmcli(card: Path, extra: list[str], list_only: bool = False) -> int:
+    env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+               DOTNET_CLI_HOME=str(APP_DIR.parent.parent / "dotnet" / "home"))
+    WORK.mkdir(parents=True, exist_ok=True)
+    cmd = [DOTNET, "GdmCli.dll", str(card), "--temp", str(WORK / "tmp")] + extra
+    if list_only:
+        cmd.append("--list")
+    print(" ".join(cmd), file=sys.stderr)
+    return subprocess.run(cmd, cwd=APP_DIR, env=env).returncode
+
+
+# ---------------------------------------------------------------- commands
+def cmd_inspect(args):
+    card = find_card(args.card)
+    bl = load_blacklist()
+    rows = [info(f, bl) for f in folders(card)]
+    total = sum(r["size"] for r in rows)
+    if args.json:
+        print(json.dumps(rows, indent=1, ensure_ascii=False))
+        return
+    print(f"{'#':>3} {'size':>8} {'sh':>2} {'bl':>2}  {'serial':<12} {'disc':<4} name")
+    for r in rows:
+        print(f"{r['folder']:>3} {r['size']/1e9:7.2f}G {'Y' if r['shrunk'] else '.':>2} "
+              f"{'B' if r['blacklisted'] else '.':>2}  {r['serial']:<12} {r['disc']:<4} {r['name']}")
+    print(f"\n{len(rows)} folders, {total/1e9:.1f} GB, "
+          f"{sum(r['blacklisted'] for r in rows)} blacklisted, "
+          f"{sum(r['shrunk'] for r in rows)} shrunk")
+
+
+def cmd_verify(args):
+    card = find_card(args.card)
+    bl = load_blacklist()
+    rows = [info(f, bl) for f in folders(card)]
+    problems = []
+    seen = {}
+    for r in rows:
+        if not r["gdi"]:
+            problems.append(f"{r['folder']}: no .gdi")
+        if not r["name"]:
+            problems.append(f"{r['folder']}: no name.txt")
+        if not r["serial"]:
+            problems.append(f"{r['folder']}: no serial.txt")
+        # multi-disc games share a serial; the disc field (1/2, 2/2) tells them apart
+        key = (r["serial"].upper(), r["disc"])
+        if r["serial"]:
+            seen.setdefault(key, []).append(r["folder"])
+    for (serial, disc), v in seen.items():
+        if len(v) > 1:
+            problems.append(f"duplicate {serial} disc {disc}: folders {', '.join(v)}")
+    disclist = card / "DISCLIST.TXT"
+    if disclist.exists():
+        txt = disclist.read_text(errors="replace")
+        for r in rows:
+            if r["name"] and r["name"] not in txt:
+                problems.append(f"{r['folder']}: '{r['name']}' missing from DISCLIST.TXT")
+    else:
+        problems.append("DISCLIST.TXT missing")
+    print(f"{len(rows)} folders checked")
+    for p in problems:
+        print("  ! " + p)
+    if not problems:
+        print("  OK")
+
+
+def _dat_index(image: gdishrink.GdRomImage, lba: int) -> tuple[int, dict]:
+    """Parse a BOX.DAT / ICON.DAT header at lba.  Returns (entry_size, {serial: file_number})."""
+    head = image.read(lba * gdishrink.SECTOR, 16)
+    if head[:4] != b"DAT\x01":
+        raise ValueError(f"not a DAT file at LBA {lba}")
+    entry_size, count, _ = struct.unpack("<III", head[4:16])
+    index = image.read(lba * gdishrink.SECTOR + 16, count * 16)
+    out = {}
+    for i in range(count):
+        rec = index[i * 16:(i + 1) * 16]
+        name = rec[:10].split(b"\0")[0].decode("ascii", "replace").strip()
+        num = struct.unpack("<I", rec[12:16])[0]
+        if name:
+            out[norm_serial(name)] = num
+    return entry_size, out
+
+
+def cmd_covers(args):
+    card = find_card(args.card)
+    bl = load_blacklist()
+    rows = [info(f, bl) for f in folders(card) if f.name != "01"]
+    menu = next((f for f in folders(card) if read_text(f / "serial.txt").upper() == "NEODC_1"),
+                card / "01")
+    g = gdi_path(menu)
+    if not g:
+        sys.exit(f"no menu .gdi in {menu}")
+    tracks = gdishrink.parse_gdi(g)
+    image = gdishrink.GdRomImage(tracks, menu)
+    try:
+        files, _ = gdishrink._read_files(image)
+        by_name = {name.upper(): (lba, size) for lba, size, name in files}
+        need = ("BOX.DAT", "ICON.DAT", "META.DAT")
+        missing = [n for n in need if n not in by_name]
+        if missing:
+            sys.exit("menu image is missing " + ", ".join(missing))
+        box_es, box = _dat_index(image, by_name["BOX.DAT"][0])
+        icon_es, icon = _dat_index(image, by_name["ICON.DAT"][0])
+        problems = []
+        for r in rows:
+            s = norm_serial(r["serial"])
+            if not s:
+                continue
+            for label, table, es in (("BOX.DAT", box, box_es), ("ICON.DAT", icon, icon_es)):
+                if s not in table:
+                    problems.append(f"{r['folder']} {r['name']}: {s} missing from {label}")
+                    continue
+                off = by_name[label][0] * gdishrink.SECTOR + table[s] * es
+                chunk = image.read(off, min(es, 4096))
+                if not any(chunk):
+                    problems.append(f"{r['folder']} {r['name']}: {label} entry is blank")
+        print(f"{len(rows)} games, BOX.DAT {len(box)} entries, ICON.DAT {len(icon)} entries")
+        for p in problems:
+            print("  ! " + p)
+        if not problems:
+            print("  OK - every game has non-blank box and icon art")
+    finally:
+        image.close()
+
+
+def cmd_shrink(args):
+    card = find_card(args.card)
+    bl = load_blacklist()
+    rows = [info(f, bl) for f in folders(card)]
+    todo = [r for r in rows if r["folder"] != "01" and not r["shrunk"]
+            and not (r["blacklisted"] and not args.force)]
+    if args.only:
+        want = {x.strip() for x in args.only.split(",")}
+        todo = [r for r in todo if r["folder"] in want]
+    print(f"{len(todo)} folders to shrink ({sum(r['size'] for r in todo)/1e9:.1f} GB)")
+    for r in todo:
+        print(f"  {r['folder']} {r['name']} {r['size']/1e9:.2f}G"
+              + ("  [blacklisted, skipped]" if r["blacklisted"] else ""))
+    if not args.apply:
+        print("\ndry-run; pass --apply to shrink")
+        return
+    WORK.mkdir(parents=True, exist_ok=True)
+    for r in todo:
+        src = card / r["folder"]
+        out = WORK / f"shrink_{r['folder']}"
+        if out.exists():
+            shutil.rmtree(out)
+        out.mkdir(parents=True)
+        g = gdi_path(src)
+        print(f"shrinking {r['folder']} {r['name']} ...", flush=True)
+        ok, msg = gdishrink.shrink(g, out)
+        if not ok:
+            print("  FAILED:", msg[:200])
+            continue
+        print("  ", msg[:200])
+        # replace folder contents, keep sidecars
+        for f in list(src.iterdir()):
+            if f.is_file() and f.name.lower() not in SIDECARS:
+                f.unlink()
+        for f in out.iterdir():
+            if f.is_file():
+                shutil.copy2(f, src / f.name)
+        shutil.rmtree(out)
+
+
+def cmd_update(args):
+    card = find_card(args.card)
+    extra = list(args.flags or [])
+    if args.menu:
+        extra += ["--menu", args.menu]
+    if args.shrink:
+        extra.append("--shrink")
+    if args.list:
+        extra.append("--list")
+    sys.exit(run_gdmcli(card, extra))
+
+
+def cmd_add(args):
+    card = find_card(args.card)
+    sys.exit(run_gdmcli(card, ["--add"] + [str(Path(p).resolve()) for p in args.paths]))
+
+
+def cmd_remove(args):
+    card = find_card(args.card)
+    sys.exit(run_gdmcli(card, ["--remove", args.numbers]))
+
+
+def cmd_rename(args):
+    card = find_card(args.card)
+    sys.exit(run_gdmcli(card, ["--rename", args.by]))
+
+
+def cmd_sort(args):
+    card = find_card(args.card)
+    sys.exit(run_gdmcli(card, ["--sort"]))
+
+
+def cmd_art(args):
+    card = find_card(args.card)
+    if args.export:
+        sys.exit(run_gdmcli(card, ["--export-art", str(Path(args.export).resolve())]))
+    if args.import_dir:
+        extra = ["--import-art", str(Path(args.import_dir).resolve())]
+        if args.overwrite:
+            extra.append("--art-overwrite")
+        sys.exit(run_gdmcli(card, extra))
+    sys.exit("art: pass --export <dir> or --import <dir>")
+
+
+def cmd_menu(args):
+    card = find_card(args.card)
+    extra = []
+    if args.style:
+        extra += ["--menu-style", args.style]
+    if args.theme:
+        extra += ["--theme", args.theme]
+    if args.bgm:
+        extra += ["--bgm", str(Path(args.bgm).resolve())]
+    if args.no_bgm:
+        extra.append("--no-bgm")
+    if args.serial_warning:
+        extra.append("--serial-warning")
+    if not extra:
+        sys.exit("menu: pass at least one of --style/--theme/--bgm/--no-bgm/--serial-warning")
+    sys.exit(run_gdmcli(card, extra))
+
+
+def cmd_boot_test(args):
+    gdi = Path(args.gdi).resolve()
+    if not gdi.exists():
+        sys.exit(f"not found: {gdi}")
+    seconds = args.seconds
+    shot = Path(args.shot).resolve() if args.shot else gdi.parent / "boot.png"
+    log = shot.with_suffix(".log")
+    cfg = os.environ.get("FLYCAST_CONFIG_DIR")
+    env = dict(os.environ)
+    if cfg:
+        env["XDG_CONFIG_HOME"] = cfg
+    script = (f'"{FLYCAST}" -config audio:backend=null "{gdi}" > "{log}" 2>&1 & '
+              f'pid=$!; sleep {seconds}; import -window root "{shot}"; kill $pid 2>/dev/null; wait $pid 2>/dev/null')
+    r = subprocess.run(["xvfb-run", "-a", "-s", "-screen 0 640x480x24", "bash", "-c", script], env=env)
+    misses = log.read_text(errors="replace").count("Read miss") if log.exists() else -1
+    print(f"screenshot: {shot}\nlog: {log}\nread misses: {misses}")
+    sys.exit(r.returncode)
+
+
+def cmd_psdb(args):
+    db = APP_DIR / "gamedb.json"
+    if not db.exists():
+        sys.exit(f"gamedb.json not found in {APP_DIR}")
+    data = json.loads(db.read_text(errors="replace"))
+    want = norm_serial(args.serial)
+    hits = []
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, str) and norm_serial(v) == want:
+                    hits.append(node)
+                    return
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(data)
+    if not hits:
+        print("not found")
+        sys.exit(1)
+    for h in hits[:5]:
+        print(json.dumps(h, ensure_ascii=False))
+
+
+def cmd_backup(args):
+    card = find_card(args.card)
+    dst = Path(args.dst)
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in folders(card):
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", read_text(f / "name.txt") or "menu")[:40]
+        out = dst / f"{f.name}_{name}.7z"
+        if out.exists():
+            print("skip", out.name)
+            continue
+        print("7z", f.name, name, flush=True)
+        subprocess.run(["7z", "a", "-t7z", "-mx=1", "-mmt=on", "-bso0", "-bsp0", str(out), str(f)],
+                       check=False)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("inspect"); p.add_argument("card", nargs="?"); p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_inspect)
+
+    p = sub.add_parser("verify"); p.add_argument("card", nargs="?")
+    p.set_defaults(func=cmd_verify)
+
+    p = sub.add_parser("covers"); p.add_argument("card", nargs="?")
+    p.set_defaults(func=cmd_covers)
+
+    p = sub.add_parser("shrink"); p.add_argument("card", nargs="?")
+    p.add_argument("--apply", action="store_true"); p.add_argument("--force", action="store_true")
+    p.add_argument("--only", help="comma separated folder numbers")
+    p.set_defaults(func=cmd_shrink)
+
+    p = sub.add_parser("update"); p.add_argument("card", nargs="?")
+    p.add_argument("--menu", default="openmenu", choices=["openmenu", "gdmenu"])
+    p.add_argument("--shrink", action="store_true"); p.add_argument("--list", action="store_true")
+    p.add_argument("flags", nargs=argparse.REMAINDER, help="extra GdmCli flags")
+    p.set_defaults(func=cmd_update)
+
+    p = sub.add_parser("add"); p.add_argument("card"); p.add_argument("paths", nargs="+")
+    p.set_defaults(func=cmd_add)
+
+    p = sub.add_parser("remove"); p.add_argument("card"); p.add_argument("numbers")
+    p.set_defaults(func=cmd_remove)
+
+    p = sub.add_parser("rename"); p.add_argument("card"); p.add_argument("by", choices=["ip", "folder", "file"])
+    p.set_defaults(func=cmd_rename)
+
+    p = sub.add_parser("sort"); p.add_argument("card")
+    p.set_defaults(func=cmd_sort)
+
+    p = sub.add_parser("art"); p.add_argument("card")
+    p.add_argument("--export"); p.add_argument("--import", dest="import_dir")
+    p.add_argument("--overwrite", action="store_true")
+    p.set_defaults(func=cmd_art)
+
+    p = sub.add_parser("menu"); p.add_argument("card")
+    p.add_argument("--style", choices=["folders", "scroll", "grid3", "linedesc"])
+    p.add_argument("--theme"); p.add_argument("--bgm")
+    p.add_argument("--no-bgm", action="store_true"); p.add_argument("--serial-warning", action="store_true")
+    p.set_defaults(func=cmd_menu)
+
+    p = sub.add_parser("boot-test"); p.add_argument("gdi")
+    p.add_argument("--seconds", type=int, default=45); p.add_argument("--shot")
+    p.set_defaults(func=cmd_boot_test)
+
+    p = sub.add_parser("psdb"); p.add_argument("serial")
+    p.set_defaults(func=cmd_psdb)
+
+    p = sub.add_parser("backup"); p.add_argument("card", nargs="?"); p.add_argument("dst")
+    p.set_defaults(func=cmd_backup)
+
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

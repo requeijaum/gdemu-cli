@@ -1,0 +1,17 @@
+# build output
+cli/GdmCli/obj/
+cli/GdmCli/bin/
+*.dll
+*.pdb
+*.deps.json
+*.runtimeconfig.json
+
+# python
+__pycache__/
+*.pyc
+
+# scratch
+work/
+*.log
+*.png
+!docs/*.png

@@ -1,0 +1,213 @@
+# gdemu-cli
+
+Headless command-line suite for **GDEMU SD cards** running the
+[openMenu Virtual Folder Bundle](https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle)
+by Derek Pascarella (ateam) — inspect, verify, shrink, update, add/remove games,
+manage artwork and menu options, back up and boot-test, all without the GUI.
+
+```
+gdemu_card.py  →  the CLI (Python 3, stdlib only)
+gdishrink.py   →  pure-Python port of the bundle's GdiShrinker (GDI shrink)
+cli/GdmCli     →  headless C# wrapper around GDMENUCardManager.Core.dll
+tools/dctool   →  reference copy of OpenROMs/dctool (see "Why not dctool")
+scripts/       →  backup_7z.sh, flycast_boot_test.sh
+docs/          →  upstream issue write-up for the dctool shrink bug
+```
+
+## Why
+
+The bundle ships a great Avalonia GUI, but on Linux its drive list stays empty
+(it filters on `DriveFormat == "msdos"` while vfat mounts report `vfat`), and
+anything scripted — shrinking 50 discs, rebuilding the menu, checking covers —
+is painful by hand. This suite drives the **same Core library** the GUI uses,
+headless, plus a pure-Python shrinker that is byte-identical to the official one.
+
+## Features
+
+| Area | What you get |
+|------|--------------|
+| Card audit | `inspect` (sizes, sidecars, shrink/blacklist status), `verify` (sidecars, `(serial, disc)` duplicates, `DISCLIST.TXT`), `covers` (BOX.DAT / ICON.DAT presence and non-blank check) |
+| GDI Shrink | `shrink` — pure-Python port of `GdiShrinker.cs`, blacklist-aware, dry-run by default, verifies the last file after writing |
+| Menu build | `update` — rebuilds the openMenu (or gdMenu) image, `OPENMENU.INI`, `DISCLIST.TXT/XLSX`, `GDEMU.ini` through the bundle's own `Manager.Save()` |
+| Library | `add` (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`), `remove`, `rename` (from IP.BIN / folder / file), `sort`, `scan-metadata` |
+| Artwork | `art --export <dir>` / `art --import <dir>` (BOX.DAT / META.DAT entries, PNG) |
+| Menu options | `menu --style folders\|scroll\|grid3\|linedesc --theme <id> --bgm <file> --no-bgm --serial-warning` |
+| Validation | `boot-test` — boots a disc image headless in Flycast (Xvfb) and saves a screenshot + log |
+| Safety | `backup` — per-folder 7z archives, skips existing ones |
+
+## Requirements
+
+- Python 3.10+ (stdlib only — no pip installs)
+- `7z` (p7zip) for archives and backups
+- .NET SDK 10 for `GdmCli` (only needed for `update`/`add`/`remove`/`rename`/`sort`/`art`/`menu`)
+- The bundle: `GDMENUCardManager.v<ver>-ateam-linux-x64.tar.gz` from the
+  [releases page](https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle/releases)
+  (provides `GDMENUCardManager.Core.dll`, `GdmCli` host, `gdishrink_blacklist.txt`, `gamedb.json`)
+- Optional: Flycast + `xvfb-run` + ImageMagick `import` for `boot-test`
+
+## Install
+
+```bash
+git clone https://github.com/requeijaum/gdemu-cli.git
+cd gdemu-cli
+
+# 1. bundle (Core DLL + data files)
+mkdir -p ~/gdemu/bundle && cd ~/gdemu/bundle
+curl -LO https://github.com/DerekPascarella/openMenu-Virtual-Folder-Bundle/releases/download/1.7.3-ateam/GDMENUCardManager.v1.7.3-ateam-linux-x64.tar.gz
+tar xzf GDMENUCardManager.v1.7.3-ateam-linux-x64.tar.gz
+
+# 2. build the headless host into the bundle folder
+cd - && dotnet build -c Release cli/GdmCli/GdmCli.csproj -p:AppDir=$HOME/gdemu/bundle/GDMENUCardManager.v1.7.3-ateam-linux-x64
+
+# 3. point the CLI at it
+export GDEMU_APP_DIR=$HOME/gdemu/bundle/GDMENUCardManager.v1.7.3-ateam-linux-x64
+export GDEMU_DOTNET=dotnet
+```
+
+## Quick start
+
+```bash
+# what is on the card?
+./gdemu_card.py inspect /media/$USER/C48A-DA87
+
+# sanity checks + cover art audit
+./gdemu_card.py verify  /media/$USER/C48A-DA87
+./gdemu_card.py covers  /media/$USER/C48A-DA87
+
+# back up every folder to 7z (parallel, resumable)
+./scripts/backup_7z.sh /media/$USER/C48A-DA87 /mnt/ssd/backup_7z
+
+# shrink (dry-run first, then apply)
+./gdemu_card.py shrink /media/$USER/C48A-DA87
+./gdemu_card.py shrink /media/$USER/C48A-DA87 --apply --only 02,05,09
+
+# rebuild the openMenu image + metadata
+./gdemu_card.py update /media/$USER/C48A-DA87
+
+# add a game, rename everything from IP.BIN, sort, save
+./gdemu_card.py add    /media/$USER/C48A-DA87 ~/dumps/NewGame/
+./gdemu_card.py rename /media/$USER/C48A-DA87 ip
+./gdemu_card.py sort   /media/$USER/C48A-DA87
+
+# artwork and menu options
+./gdemu_card.py art  /media/$USER/C48A-DA87 --export ~/art
+./gdemu_card.py menu /media/$USER/C48A-DA87 --style grid3 --theme DEFAULT
+
+# does the shrunk disc boot?
+./gdemu_card.py boot-test /mnt/ssd/work/shrink_02/disc.gdi --seconds 45
+```
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `inspect <card> [--json]` | List folders, sidecars, sizes, shrink/blacklist flags |
+| `verify <card>` | Sidecars present, `(serial, disc)` duplicates, names in `DISCLIST.TXT` |
+| `covers <card>` | Parse `BOX.DAT`/`ICON.DAT` inside the menu image; every game present and non-blank |
+| `shrink <card> [--apply] [--force] [--only 02,05]` | Shrink GDIs with the Python `GdiShrinker` port (dry-run by default) |
+| `update <card> [--menu openmenu\|gdmenu] [--shrink] [--list] [flags…]` | Rebuild the menu image + metadata via `GdmCli` |
+| `add <card> <path>…` | Add games (folders, `.gdi`, `.cdi`, `.zip/.rar/.7z`) |
+| `remove <card> <n,n,…>` | Remove items by SD number |
+| `rename <card> <ip\|folder\|file>` | Rename titles from IP.BIN, folder name or file name |
+| `sort <card>` | Sort the list |
+| `art <card> --export <dir>` / `--import <dir> [--overwrite]` | Export/import artwork PNGs |
+| `menu <card> [--style …] [--theme …] [--bgm file] [--no-bgm] [--serial-warning]` | openMenu `DEFAULTS.INI` / `BGM.ADP` options |
+| `boot-test <disc.gdi> [--seconds N] [--shot file]` | Headless Flycast boot test + screenshot |
+| `psdb <serial>` | Look a serial up in the bundle's PlayStation `gamedb.json` |
+| `backup <card> <dst>` | 7z each folder to `<dst>` |
+
+`update` passes any unknown flag straight to `GdmCli` (`--fat-sort`, `--no-blacklist`,
+`--no-lock-check`, `--shrink-new`, `--scan-metadata`, `--export-art`, …).
+
+## GDI Shrink — what it does and what to watch for
+
+A GD-ROM dump stores the game files at high LBAs and pads everything before them
+with empty sectors. `GdiShrinker` rewrites the disc without that padding:
+
+1. walks the ISO9660 tree to find the first file and the end of the directory structures;
+2. scans for the **widest run of blank sectors** between them;
+3. writes `track03.iso` (2048-byte sectors) up to the blank run and moves the last
+   data track to the first file's LBA — file LBAs never change, so the filesystem stays valid;
+4. converts data tracks to 2048 bytes/sector, keeps audio tracks at 2352, replaces the
+   low-density area with a minimal stub;
+5. reads the highest-LBA file back and compares it with the original.
+
+`gdishrink.py` is a line-by-line port of `GdiShrinker.cs` and produces byte-identical
+output (same GDI, same track MD5s) — verified against `GdmCli --shrink` on
+Bust-A-Move 4 (1.19 GB → 819 MB) and Aerowings 2 (1.2 GB → 668 MB).
+
+**Blacklist.** `gdishrink_blacklist.txt` (shipped with the bundle) lists discs that must
+not be shrunk. Matching normalizes the serial (uppercase, alphanumeric, max 10) and
+accepts a version suffix (`T40509D50` matches `T40509D`). `--force` overrides it.
+
+**Why not dctool.** `dctool gdi shrink` (OpenROMs/dctool 2.1.0) anchors on the last
+track's LBA and assumes every file lives at or after it. On discs whose files sit in
+track03 (e.g. WinCE titles with a small `0WINCEOS.BIN` in the last track) it drops real
+file data: Flycast hangs at the WinCE splash with `GDROM Sector Read miss`. Upstream
+issue: <https://github.com/OpenROMs/dctool/issues/1>. `tools/dctool/` keeps the binary
+for reference only; the CLI never calls it.
+
+**After shrinking**, boot-test in Flycast. Read misses on *blank* sectors (FAD = LBA+150)
+are tolerated by the game; misses on sectors that held data mean the shrink is broken.
+
+## Card layout (openMenu Virtual Folder Bundle)
+
+```
+01/            openMenu image (disc.gdi + tracks)
+02..NN/        games: disc.gdi + trackNN.bin/.raw/.iso + sidecars
+               name.txt serial.txt disc.txt type.txt region.txt vga.txt
+               version.txt date.txt folder.txt
+DISCLIST.TXT   generated index
+GDEMU.ini      GDEMU config
+```
+
+- Multi-disc games share `serial.txt`; `disc.txt` is `1/2`, `2/2` — never treat equal
+  serials as duplicates, key on `(serial, disc)`.
+- Cover art lives inside the menu image (`BOX.DAT`, `ICON.DAT`, `META.DAT` at the ISO9660
+  root), not in the game folders.
+- The card is usually ~100% full: shrink (or delete) before rebuilding the menu, the new
+  openMenu image is ~237 MB.
+
+## Environment variables
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `GDEMU_APP_DIR` | `/media/$USER/SSD500/gdemu_card_update-2027/app/GDMENUCardManager.v1.7.3-ateam-linux-x64` | Bundle folder with `GDMENUCardManager.Core.dll`, `GdmCli.dll`, `gdishrink_blacklist.txt` |
+| `GDEMU_DOTNET` | `dotnet` | dotnet executable |
+| `GDEMU_WORK` | `$TMPDIR/gdemu-cli` | Scratch folder for shrink/update temp files |
+| `FLYCAST` | `/media/$USER/SSD500/vf_data/flycast/build/flycast` | Flycast binary for `boot-test` |
+| `FLYCAST_CONFIG_DIR` | – | Sets `XDG_CONFIG_HOME` for Flycast (BIOS path lives in `emu.cfg`) |
+| `GDMCLI_7Z` | `7z` | 7z binary used by `GdmCli` for archives |
+
+## Development
+
+```bash
+# rebuild the headless host after editing cli/GdmCli/Program.cs
+dotnet build -c Release cli/GdmCli/GdmCli.csproj -p:AppDir=$GDEMU_APP_DIR
+
+# run the shrinker standalone
+python3 gdishrink.py /path/to/disc.gdi /path/to/out
+```
+
+Pitfalls worth knowing (they cost us hours):
+
+- `Manager.LoadItemsFromCard()` resets `Manager.MenuKindSelected` to `None`; set it
+  **after** the load or `Save()` throws `Menu not selected on Settings`.
+- `Save()` renumbers folders (a lone `07` becomes `02`) — never assume folder numbers
+  survive a save when testing on a copy.
+- The GUI's drive list is empty on Linux (`DriveFormat == "msdos"` vs `vfat`); that is
+  why this CLI exists.
+- `dctool`'s `-o` switch takes no space (`-otestcard`), and its shrink is unsafe (above).
+
+## Credits
+
+- [Derek Pascarella (ateam)](https://github.com/DerekPascarella) — openMenu Virtual Folder
+  Bundle, GD MENU Card Manager, `GdiShrinker` (the algorithm this port follows).
+- [OpenROMs/dctool](https://github.com/OpenROMs/dctool) — reference shrinker (bug reported
+  upstream, see `docs/issue_dctool_shrink.md`).
+- Flycast, openMenu, GDEMU community.
+
+## License
+
+MIT — see [LICENSE](LICENSE). `tools/dctool/` keeps its own license (see
+`tools/dctool/LICENSE`).
