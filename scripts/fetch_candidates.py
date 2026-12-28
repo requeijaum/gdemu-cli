@@ -102,7 +102,10 @@ def flush(card, pending, state_fh):
         print(f"{'OK  ' if ok else 'FAIL'} {title[:52]} ({len(names)} img) {note}", flush=True)
         for t in ts:
             p = Path(t)
-            shutil.rmtree(p.parent if p.is_dir() else p, ignore_errors=True)
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
     print(f"  batch of {len(pending)} saved in {time.time()-t0:.0f}s", flush=True)
 
 

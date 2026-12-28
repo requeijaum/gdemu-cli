@@ -157,10 +157,11 @@ namespace GdmCli
         {
             int total, processed;
             string text = "";
-            public void Close() { }
+            bool closed;
+            public void Close() { closed = true; }
             public void AllowClose() { }
             public bool IsInitialized => true;
-            public bool IsVisible => true;
+            public bool IsVisible => !closed;
             public int TotalItems { get => total; set { total = value; Dump(); } }
             public int ProcessedItems { get => processed; set { processed = value; Dump(); } }
             public string TextContent { get => text; set { text = value; Dump(); } }
