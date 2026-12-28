@@ -10,7 +10,7 @@ gdemu_card.py  →  the CLI (Python 3, stdlib only)
 gdishrink.py   →  pure-Python port of the bundle's GdiShrinker (GDI shrink)
 cli/GdmCli     →  headless C# wrapper around GDMENUCardManager.Core.dll
 tools/dctool   →  reference copy of OpenROMs/dctool (see "Why not dctool")
-scripts/       →  backup_7z.sh, flycast_boot_test.sh
+scripts/       →  backup_7z.sh, flycast_boot_test.sh, shrink_pipeline.py, measure_candidates.py
 docs/          →  upstream issue write-up for the dctool shrink bug
 ```
 
