@@ -20,6 +20,7 @@ Resumable: titles already recorded as ok in the state TSV are skipped.
 import argparse
 import csv
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -88,6 +89,25 @@ def prepare(i, title, names, src, tmp, verify, verify_seconds):
     return targets, notes
 
 
+def norm_title(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def card_names(card):
+    """Normalized game names currently on the card (from each numbered folder's name.txt)."""
+    out = set()
+    for d in Path(card).iterdir():
+        if not d.is_dir() or not d.name.isdigit():
+            continue
+        nf = d / "name.txt"
+        try:
+            if nf.exists():
+                out.add(norm_title(nf.read_text(errors="ignore")))
+        except OSError:
+            pass
+    return out
+
+
 def flush(card, pending, state_fh):
     """Add the whole batch in one GdmCli call (one copy pass, one card save)."""
     if not pending:
@@ -96,12 +116,22 @@ def flush(card, pending, state_fh):
     t0 = time.time()
     r = run([sys.executable, str(CLI), "add", str(card)] + paths, timeout=7200)
     ok = r.returncode == 0
-    note = "" if ok else ("add fail: " + (r.stdout + r.stderr)[-200:].replace("\n", " "))
+    # keep the full output: the last 200 chars were not enough to root-cause a crash
+    try:
+        with open(WORK / "add_full.log", "a") as lf:
+            lf.write(f"===== {time.strftime('%F %T')} rc={r.returncode} paths={len(paths)}\n")
+            lf.write((r.stdout or "") + "\n--- stderr ---\n" + (r.stderr or "") + "\n")
+    except OSError:
+        pass
+    note = "" if ok else ("add fail: " + ((r.stdout or "") + (r.stderr or ""))[-600:].replace("\n", " "))
+    # a crashed add may still have installed some of the batch: trust the card, not the exit code
+    on_card = card_names(card) if not ok else None
     for title, names, ts, prep_notes in pending:
-        state_fh.write(f"{title}\t{';'.join(names)}\t{'ok' if ok else 'fail'}\t"
+        good = ok or (on_card is not None and norm_title(title) in on_card)
+        state_fh.write(f"{title}\t{';'.join(names)}\t{'ok' if good else 'fail'}\t"
                        f"{' | '.join([n for n in [prep_notes, note] if n])}\n")
         state_fh.flush()
-        print(f"{'OK  ' if ok else 'FAIL'} {title[:52]} ({len(names)} img) {note}", flush=True)
+        print(f"{'OK  ' if good else 'FAIL'} {title[:52]} ({len(names)} img) {note}", flush=True)
         for t in ts:
             p = Path(t)
             if p.is_dir():
