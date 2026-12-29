@@ -347,7 +347,7 @@ def cmd_shrink(args):
     bl = load_blacklist()
     rows = [info(f, bl) for f in folders(card)]
     todo = [r for r in rows if r["folder"] != "01" and not r["shrunk"]
-            and not (r["blacklisted"] and not args.force)]
+            and r["gdi"] and not (r["blacklisted"] and not args.force)]
     if args.only:
         want = {x.strip() for x in args.only.split(",")}
         todo = [r for r in todo if r["folder"] in want]
@@ -388,7 +388,17 @@ def cmd_shrink(args):
 
 def cmd_update(args):
     card = find_card(args.card)
-    extra = list(args.flags or [])
+    # --menu may arrive both as the option and inside the pass-through flags
+    # (argparse REMAINDER swallows it); strip it from the extras so GdmCli
+    # only receives it once.
+    extra, i = [], 0
+    flags = list(args.flags or [])
+    while i < len(flags):
+        if flags[i] == "--menu":
+            i += 2
+            continue
+        extra.append(flags[i])
+        i += 1
     if args.menu:
         extra += ["--menu", args.menu]
     if args.shrink:
