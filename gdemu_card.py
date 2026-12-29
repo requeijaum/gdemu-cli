@@ -149,10 +149,19 @@ def gdi_path(folder: Path) -> Path | None:
     return None
 
 
-def is_shrunk(folder: Path) -> bool:
-    """A shrunk GDI has 2048-byte data tracks."""
+def is_shrunk(folder: Path, blacklist: set[str] | None = None) -> bool:
+    """A shrunk GDI: marked by our own shrink (shrunk.txt) or a trimmed 2048-byte data track.
+
+    Native 2048-side GDIs (titles on the gdishrink blacklist, e.g. Atomiswave
+    conversions) are NOT shrunk - the sector size alone cannot tell them apart."""
+    if (folder / "shrunk.txt").exists():
+        return True
     g = gdi_path(folder)
     if not g:
+        return False
+    if blacklist is None:
+        blacklist = load_blacklist()
+    if is_blacklisted(read_text(folder / "serial.txt"), blacklist):
         return False
     for line in g.read_text(errors="replace").splitlines()[1:]:
         parts = line.split()
