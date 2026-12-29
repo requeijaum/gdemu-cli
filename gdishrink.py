@@ -87,18 +87,27 @@ class TrackStream:
         self.length = whole * SECTOR + max(0, min(trailing, SECTOR))
 
     def read(self, offset: int, count: int) -> bytes:
+        if count <= 0:
+            return b""
+        if self.header == 0:                      # 2048-byte sectors: 1:1 file offsets
+            self.fh.seek(offset)
+            data = self.fh.read(count)
+            if len(data) < count:
+                data += b"\0" * (count - len(data))
+            return data
+        sector, within = divmod(offset, SECTOR)
+        nsec = (within + count + SECTOR - 1) // SECTOR
+        self.fh.seek(sector * self.raw)
+        buf = self.fh.read(nsec * self.raw)
         out = bytearray()
-        while count > 0:
-            sector, within = divmod(offset, SECTOR)
-            take = min(count, SECTOR - within)
-            self.fh.seek(sector * self.raw + self.header + within)
-            data = self.fh.read(take)
-            if len(data) < take:
-                data += b"\0" * (take - len(data))
-            out += data
-            offset += take
-            count -= take
-        return bytes(out)
+        raw, h = self.raw, self.header
+        for i in range(nsec):
+            s = i * raw + h
+            chunk = buf[s:s + SECTOR]
+            if len(chunk) < SECTOR:
+                chunk += b"\0" * (SECTOR - len(chunk))
+            out += chunk
+        return bytes(out[within:within + count])
 
     def close(self):
         self.fh.close()
@@ -153,7 +162,7 @@ class GdRomImage:
     def copy_to(self, fh, offset: int, count: int):
         remaining = max(0, min(count, self.length - offset))
         while remaining > 0:
-            take = min(1 << 20, remaining)
+            take = min(4 << 20, remaining)
             fh.write(self.read(offset, take))
             offset += take
             remaining -= take
@@ -228,9 +237,10 @@ def find_widest_blank_run(image: GdRomImage, begin: int, end: int):
     sector = begin
     while sector < end:
         count = min(SCAN_BLOCK, end - sector)
-        if not image.is_blank(sector, count):
+        data = image.read(sector * SECTOR, count * SECTOR)
+        if any(data):
             for i in range(count):
-                if not image.is_blank(sector + i, 1):
+                if any(data[i * SECTOR:(i + 1) * SECTOR]):
                     occupied.append(sector + i)
         sector += count
     occupied.append(end)
