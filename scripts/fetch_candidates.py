@@ -61,8 +61,11 @@ def prepare(i, title, names, src, tmp, verify, verify_seconds):
                 cdi_dir = tmp / f"{i:03d}_c{k}"
                 shutil.rmtree(cdi_dir, ignore_errors=True)
                 cdi_dir.mkdir(parents=True)
-                shutil.copy(cdis[0], cdi_dir / cdis[0].name)
-                targets.append(str(cdi_dir))
+                dst = cdi_dir / cdis[0].name
+                shutil.copy(cdis[0], dst)
+                # GdmCli --add needs the .cdi file path itself (a folder holding
+                # only a .cdi is rejected: "Could not find file .../dir")
+                targets.append(str(dst))
             else:
                 cue = next(iter(sorted(ext.rglob("*.cue"))), None)
                 if cue is None:
@@ -100,7 +103,15 @@ def flush(card, pending, state_fh):
         state_fh.flush()
         print(f"{'OK  ' if ok else 'FAIL'} {title[:52]} ({len(names)} img) {note}", flush=True)
         for t in ts:
-            shutil.rmtree(t, ignore_errors=True)
+            p = Path(t)
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
+                try:
+                    p.parent.rmdir()
+                except OSError:
+                    pass
     print(f"  batch of {len(pending)} saved in {time.time()-t0:.0f}s", flush=True)
 
 
