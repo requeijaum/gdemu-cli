@@ -111,6 +111,29 @@ def is_blacklisted(serial: str, blacklist: set[str]) -> bool:
     return any(b == s or b.startswith(s) for b in blacklist)
 
 
+def gdi_serial(gdi: Path) -> str:
+    """Product number from the GD-ROM IP.BIN (first sector at LBA 45000)."""
+    try:
+        tracks = gdishrink.parse_gdi(gdi)
+    except Exception:
+        return ""
+    for t in tracks:
+        head = {2048: 0, 2336: 8, 2352: 16}.get(t.sector_size)
+        if t.lba != gdishrink.TOC_LBA or head is None:
+            continue
+        try:
+            with open(gdi.parent / t.filename, "rb") as f:
+                blob = f.read(head + 0x50)
+        except OSError:
+            return ""
+        ip = blob[head:head + 0x50]
+        if ip[:15] != b"SEGA SEGAKATANA":
+            return ""
+        return ip[0x40:0x50].decode("ascii", "replace").split()[0] \
+            if ip[0x40:0x50].split() else ""
+    return ""
+
+
 def folders(card: Path) -> list[Path]:
     return sorted(p for p in card.iterdir() if p.is_dir() and re.fullmatch(r"\d\d", p.name))
 
@@ -422,6 +445,10 @@ def cmd_convert(args):
     print(f"GDI: {out}/{g.name} ({folder_size(out)/1e9:.2f} GB)")
 
     if args.shrink:
+        serial = gdi_serial(g)
+        if serial and is_blacklisted(serial, load_blacklist()):
+            print(f"   blacklisted ({serial}) - shrink skipped, GDI kept unshrunk", flush=True)
+            return
         tmp = out.parent / (out.name + ".shrink")
         if tmp.exists():
             shutil.rmtree(tmp)
