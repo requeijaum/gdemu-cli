@@ -93,6 +93,19 @@ def norm_title(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
+# Card header names that differ from the catalogue title (GDMENUCardManager uses the
+# disc header name). Used to reconcile a failed add against what actually landed.
+ALIASES = {
+    "midwaysgreatestarcadehitsvolume1": "greatestarcadehits1",
+    "midwaysgreatestarcadehitsvolume2": "greatestarcadehits2",
+}
+
+
+def title_on_card(title, on_card):
+    n = norm_title(title)
+    return n in on_card or ALIASES.get(n, "") in on_card
+
+
 def card_names(card):
     """Normalized game names currently on the card (from each numbered folder's name.txt)."""
     out = set()
@@ -127,7 +140,7 @@ def flush(card, pending, state_fh):
     # a crashed add may still have installed some of the batch: trust the card, not the exit code
     on_card = card_names(card) if not ok else None
     for title, names, ts, prep_notes in pending:
-        good = ok or (on_card is not None and norm_title(title) in on_card)
+        good = ok or (on_card is not None and title_on_card(title, on_card))
         state_fh.write(f"{title}\t{';'.join(names)}\t{'ok' if good else 'fail'}\t"
                        f"{' | '.join([n for n in [prep_notes, note] if n])}\n")
         state_fh.flush()
