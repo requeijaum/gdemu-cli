@@ -255,6 +255,8 @@ def cmd_verify(args):
                     if got > span:
                         problems.append(f"{r['folder']}: track {t.number} is {got} bytes, "
                                         f"larger than its LBA span ({span})")
+        if r["blacklisted"] and r["shrunk"]:
+            problems.append(f"{r['folder']}: blacklisted ({r['serial']}) but shrunk")
         if not r["name"]:
             problems.append(f"{r['folder']}: no name.txt")
         if not r["serial"]:
