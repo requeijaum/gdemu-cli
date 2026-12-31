@@ -9,8 +9,10 @@ manage artwork and menu options, back up and boot-test, all without the GUI.
 gdemu_card.py  →  the CLI (Python 3, stdlib only)
 gdishrink.py   →  pure-Python port of the bundle's GdiShrinker (GDI shrink)
 cli/GdmCli     →  headless C# wrapper around GDMENUCardManager.Core.dll
-tools/dctool   →  reference copy of OpenROMs/dctool (see "Why not dctool")
-scripts/       →  backup_7z.sh, flycast_boot_test.sh, shrink_pipeline.py,
+tools/         →  dcblob.py (TOSEC/Redump hash blobs), compare_dbs.py,
+                  add_boxart.py (append new BOX/ICON entries), mds2cue.py (.mds/.mdf → cue/bin),
+                  dctool/ (reference copy of OpenROMs/dctool, see "Why not dctool")
+scripts/       →  backup_7z.sh, flycast_boot_test.sh, shrink_pipeline.py, patch_ipbin.py,
                   measure_candidates.py, fetch_candidates.py, verify_card_integrity.py
 docs/          →  upstream issue write-up for the dctool shrink bug
 ```
@@ -247,6 +249,35 @@ USB4Maple backup files are named after the card serial — a custom serial means
 carry that serial. Changing the serial of a title that already has saves renames the
 backup files, so keep the original serial for retail games.
 
+`scripts/patch_ipbin.py` automates the whole thing (GDI folder or `.cdi`, dry-run
+supported):
+
+```bash
+scripts/patch_ipbin.py <card>/04 --serial SONICR --title "SONIC R" \
+        --discdb <card> --folder 04
+gdemu_card.py update <card>
+gdemu_card.py inspect <card> && gdemu_card.py covers <card>
+```
+
+For a CDI it finds every `SEGA SEGAKATANA` block, patches the first and warns about the
+rest; `--discdb/--folder` also rewrites the `DISCDB.JSON` entry so the next `update`
+keeps the new name/serial.
+
+## Adding cover art for serials that are not in the bundle DATs
+
+`art --import` only updates entries whose serial already exists. To append a **new**
+entry to `BOX.DAT`/`ICON.DAT` inside the bundle's `tools/openMenu/menu_data/`:
+
+```bash
+tools/add_boxart.py <bundle>/tools/openMenu/menu_data SONICR:sonicr.png AGARTHA:agartha.png
+gdemu_card.py update <card>          # rebuild the menu image from the patched DATs
+```
+
+The PNG must be 256x256; `add_boxart.py` encodes the 256 px box and the 128 px icon as
+twiddled RGB565 PVRs, backs up both DATs first (`$GDEMU_DAT_BACKUP` or
+`./dat_backup/<timestamp>/`) and decodes each entry back to report the mean pixel error.
+Needs numpy + Pillow (not stdlib).
+
 ## Card layout (openMenu Virtual Folder Bundle)
 
 ```
@@ -304,6 +335,27 @@ Pitfalls worth knowing (they cost us hours):
 - An interrupted `update` leaves `GDMCM_SAVE/import-<guid>` on the card; the next run asks
   to discard it (answer yes) and then saves normally. A successful save leaves no
   `GDMCM_SAVE` folder behind.
+
+## Other image formats (MIL-CD, MDS/MDF, CloneCD)
+
+`convert`/`add` handle GD-ROM Redump CUE/BIN (a `HIGH-DENSITY AREA` session) and plain
+`.gdi`/`.cdi`. Everything else needs one extra step:
+
+| source | route |
+|--------|-------|
+| `.gdi` / `.cdi` | `add` directly |
+| GD-ROM Redump `.cue`/`.bin` | `gdemu_card.py convert <cue> --out <dir>` (GdmCli `--convert-cue`) |
+| MIL-CD Redump `.cue`/`.bin` | `redump2cdi --cue x.cue --cdi x.cdi`, then `add` the `.cdi` (`convert` refuses: no `HIGH-DENSITY AREA`) |
+| Alcohol `.mds`/`.mdf` | `tools/mds2cue.py x.mds <outdir> "<Base Name>"` → Redump-style cue/bin → `redump2cdi` |
+| CloneCD `.ccd`/`.img`/`.sub` | not solved — use the MIL-CD cue version when one exists |
+
+- `redump2cdi` (darc, dreamcast.wiki): https://github.com/darcagn/redump2cdi — `--cue in.cue
+  --cdi out.cdi` (`-u` allows unsupported cue commands). Ghost Blade (USA) (Unl) (Rerelease)
+  cue/bin → CDI 788 MB in 4 s; Cave Story NXDC `.mds`/`.mdf` → `mds2cue.py` → `redump2cdi`
+  → CDI 752 MB in 8 s (boots in Flycast to the NXEngine title screen).
+- `tools/mds2cue.py` needs `mds info` from pacnpal/mds (static musl build); `mds convert`
+  refuses multi-session images, hence the splitter. Set `GDEMU_MDS` if the binary is not
+  in `PATH` or `~/work8/tools/mds/mds`.
 
 ## Not covered (GUI-only)
 
