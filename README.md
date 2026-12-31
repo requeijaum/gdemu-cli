@@ -214,6 +214,39 @@ CSV (`titulo,status,redump_7z`, status `candidato`):
   directory work over USB2) takes minutes; it stops when free space drops below
   `--min-free-gb`. Both scripts are resumable through a state TSV.
 
+## Serial, title and cover art (IP.BIN identity)
+
+openMenu looks the cover art up by **serial** (the normalized product number) and shows
+the **title** from `DISCLIST.TXT`. Both come from the disc's IP.BIN:
+
+- `0x40` product number, 16 bytes = 10-char product space-padded + `Vx.xxx`
+- `0x80` title, 128 bytes space padded
+- the IP.BIN sits at offset 0 of the data track at LBA 45000 (`track03.iso` / `track3.bin`)
+  and also at offset 0 of the low-density `track01` — patch both.
+
+GdmCli re-derives `name.txt` / `serial.txt` from the **IP.BIN** (or from the card's
+`DISCDB.JSON` cache when the folder has an entry) on every add/save. Editing only the
+sidecar text files is therefore reverted by the next `update`. To give a prototype a
+serial/title that matches an art entry:
+
+1. patch the IP.BIN: `product.ljust(10) + old[10:16]` at `0x40`, `title.encode().ljust(0x80, b' ')`
+   at `0x80`;
+2. write the same `name` / `serial` into the `DISCDB.JSON` entry of that folder;
+3. run `update <card>` and confirm with `inspect <card>` + `covers <card>`.
+
+**CDI images carry two `SEGA SEGAKATANA` blocks** (e.g. offsets 1413512 and 1450896).
+Patch **only the first one**: rewriting the second breaks the boot (Flycast logs
+`REIOS: Boot file '1ST_READ.BIN    ' not found` and floods ~260k `Sector Read miss` with
+absurd FADs like `0x20202020`, the space-filled area). A few CDIs only have the block
+deep in the file (Agartha E3: 49457880) — scan past the first 8 MB when needed, reading
+the head window instead of byte-scanning a 900 MB file on a slow card reader.
+Always `boot-test` the patched image (`read misses: 0`).
+
+Saves: the product code stored in the VMU save directory comes from the IP.BIN too, and
+USB4Maple backup files are named after the card serial — a custom serial means new saves
+carry that serial. Changing the serial of a title that already has saves renames the
+backup files, so keep the original serial for retail games.
+
 ## Card layout (openMenu Virtual Folder Bundle)
 
 ```
