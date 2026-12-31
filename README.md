@@ -110,7 +110,7 @@ export GDEMU_DOTNET=dotnet
 | `covers <card>` | Parse `BOX.DAT`/`ICON.DAT` inside the menu image; every game present and non-blank |
 | `shrink <card> [--apply] [--force] [--only 02,05]` | Shrink GDIs with the Python `GdiShrinker` port (dry-run by default) |
 | `update <card> [--menu openmenu\|gdmenu] [--shrink] [--list] [flags…]` | Rebuild the menu image + metadata via `GdmCli` |
-| `add <card> <path>… [--shrink]` | Add games (folders, `.gdi`, `.cdi`, Redump `.cue/.bin`, `.zip/.rar/.7z`); a Redump GD-ROM `.cue` is converted to GDI on save, `--shrink` shrinks new GDIs while copying |
+| `add <card> <path>… [--shrink]` | Add games (folders, `.gdi`, `.cdi`, Redump `.cue/.bin`, `.zip/.rar/.7z`); a Redump GD-ROM `.cue` is converted to GDI on save, `--shrink` shrinks new GDIs while copying. A wrapper folder holding a single image subfolder is resolved automatically (GdmCli only reads files directly inside the folder it is given) |
 | `convert <cue\|dir> [--out D] [--force] [--shrink] [--verify] [--verify-seconds N]` | Redump GD-ROM CUE/BIN → GDI folder (no card involved); `--shrink` shrinks in place, `--verify` boot-tests the shrunk image in Flycast first. Needs a `GdmCli` built from this repo (`--convert-cue`; a plain bundle host rejects it with `unknown option`) |
 | `remove <card> <n,n,…>` | Remove items by SD number |
 | `rename <card> <ip\|folder\|file\|tosec> [paths…]` | Rename titles from IP.BIN, folder name or file name; `tosec` strips TOSEC tags from the folder name of items added in the same run (pass paths to add them first) |
@@ -296,6 +296,14 @@ Pitfalls worth knowing (they cost us hours):
 - The GUI's drive list is empty on Linux (`DriveFormat == "msdos"` vs `vfat`); that is
   why this CLI exists.
 - `dctool`'s `-o` switch takes no space (`-otestcard`), and its shrink is unsafe (above).
+- GdmCli `add` only looks at the files **directly inside** the folder it is given: hand it
+  a wrapper folder that contains a single `… GDI/` subfolder and it fails with the cryptic
+  `Cant't read data from file`. `add` now descends into such a wrapper automatically.
+- Sidecar edits (`name.txt`/`serial.txt`) are overwritten by the next `update` — patch the
+  IP.BIN and the card's `DISCDB.JSON` instead (see "Serial, title and cover art").
+- An interrupted `update` leaves `GDMCM_SAVE/import-<guid>` on the card; the next run asks
+  to discard it (answer yes) and then saves normally. A successful save leaves no
+  `GDMCM_SAVE` folder behind.
 
 ## Not covered (GUI-only)
 
