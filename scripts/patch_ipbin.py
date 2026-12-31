@@ -81,8 +81,12 @@ def _find_offsets(path: Path) -> list[int]:
 def _is_gdi_ipbin_file(path: Path) -> bool:
     if path.suffix.lower() not in (".iso", ".bin", ".raw"):
         return False
-    with open(path, "rb") as fh:
-        return fh.read(len(MAGIC)) == MAGIC
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(len(MAGIC)) == MAGIC
+    except OSError as e:
+        print(f"  warning: cannot read {path.name} ({e}); skipped", file=sys.stderr)
+        return False
 
 
 def patch_at(path: Path, off: int, serial: str, title: str, dry_run: bool = False) -> tuple[str, str]:

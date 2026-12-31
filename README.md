@@ -117,6 +117,7 @@ export GDEMU_DOTNET=dotnet
 | `remove <card> <n,n,…>` | Remove items by SD number |
 | `rename <card> <ip\|folder\|file\|tosec> [paths…]` | Rename titles from IP.BIN, folder name or file name; `tosec` strips TOSEC tags from the folder name of items added in the same run (pass paths to add them first) |
 | `sort <card>` | Sort the list |
+| `identity <card> <n> --serial S --title T [--dry-run]` | Rewrite the IP.BIN product number/title of one folder (GDI or CDI) and its `DISCDB.JSON` entry, so the art lookup and `DISCLIST.TXT` name match; run `update` afterwards |
 | `patch <card> [--vga] [--vga-existing] [--region] [--region-existing]` | Apply VGA / region-free patches |
 | `migrate-discdb <card>` | Create `DISCDB.JSON` on the card (one-time migration) |
 | `themes <card> [--style …]` | List available themes for the menu style |
@@ -250,7 +251,8 @@ carry that serial. Changing the serial of a title that already has saves renames
 backup files, so keep the original serial for retail games.
 
 `scripts/patch_ipbin.py` automates the whole thing (GDI folder or `.cdi`, dry-run
-supported):
+supported); `gdemu_card.py identity <card> <n> --serial S --title T` is the same code as
+a subcommand and also rewrites the `DISCDB.JSON` entry:
 
 ```bash
 scripts/patch_ipbin.py <card>/04 --serial SONICR --title "SONIC R" \

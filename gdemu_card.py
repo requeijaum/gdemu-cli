@@ -12,6 +12,7 @@ Subcommands
   remove    <card> <n,n,...>    remove items by SD number
   rename    <card> <ip|folder|file|tosec> [paths...]   (tosec: strip TOSEC tags from newly added items)
   sort      <card>              sort the list
+  identity  <card> <n> --serial S --title T   rewrite IP.BIN product/title + DISCDB entry
   patch     <card> [--vga] [--vga-existing] [--region] [--region-existing]
   migrate-discdb <card>         create DISCDB.JSON on the card (one-time)
   themes    <card> [--style ..] list available themes for the menu style
@@ -629,6 +630,24 @@ def cmd_rename(args):
     sys.exit(run_gdmcli(card, extra))
 
 
+def cmd_identity(args):
+    """Rewrite the IP.BIN product/title of one folder and its DISCDB.JSON entry."""
+    card = find_card(args.card)
+    folder = f"{int(args.folder):02d}"
+    d = card / folder
+    if not d.is_dir():
+        sys.exit(f"identity: no folder {folder} in {card}")
+    sys.path.insert(0, str(HERE / "scripts"))
+    import patch_ipbin  # noqa: E402
+    print(f"patching {d}")
+    patch_ipbin.patch_target(d, args.serial, args.title, args.dry_run)
+    patch_ipbin.patch_discdb(card, folder, args.serial, args.title, args.dry_run)
+    if args.dry_run:
+        print("dry-run: nothing written")
+    else:
+        print(f"now run: gdemu_card.py update {card}")
+
+
 def cmd_patch(args):
     card = find_card(args.card)
     extra = []
@@ -959,6 +978,13 @@ def main():
     p = sub.add_parser("rename"); p.add_argument("card"); p.add_argument("by", choices=["ip", "folder", "file", "tosec"])
     p.add_argument("paths", nargs="*", help="with 'tosec': folders/files to add first")
     p.set_defaults(func=cmd_rename)
+
+    p = sub.add_parser("identity"); p.add_argument("card")
+    p.add_argument("folder", help="SD folder number, e.g. 04")
+    p.add_argument("--serial", required=True, help="10-char product number (e.g. SONICR)")
+    p.add_argument("--title", required=True, help="title shown in DISCLIST.TXT")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(func=cmd_identity)
 
     p = sub.add_parser("patch"); p.add_argument("card")
     p.add_argument("--vga", action="store_true"); p.add_argument("--vga-existing", action="store_true")
