@@ -338,6 +338,47 @@ Pitfalls worth knowing (they cost us hours):
   to discard it (answer yes) and then saves normally. A successful save leaves no
   `GDMCM_SAVE` folder behind.
 
+## English translation patches (.dcp)
+
+Most Dreamcast fan translations (Derek Pascarella / ateaM and friends) ship a **`.dcp`**
+file for [Universal Dreamcast Patcher](https://github.com/DerekPascarella/UniversalDreamcastPatcher)
+(GPL-3.0). A `.dcp` is a plain **ZIP**:
+
+| entry | meaning |
+|-------|---------|
+| `<path>.xdelta` | VCDIFF delta against a file already on the disc (decode with `xdelta3 -d -s <orig>`) |
+| `<path>` | whole replacement file, or a **new** file to add to the disc |
+| `bootsector/IP.BIN` | 32 KiB boot sector that replaces the disc's IP.BIN |
+
+`scripts/patch_dcp.py` applies them without the .NET tool, in two modes:
+
+```bash
+# in-place: only IP.BIN, xdeltas whose output keeps the original size, and
+# whole files that already exist with the same size (no filesystem rebuild)
+scripts/patch_dcp.py <card>/65 patch.dcp <out_dir> [--dry-run]
+
+# rebuild: extract the ISO9660 tree, overlay the whole DCP, remaster with
+# mkisofs -C 0,45000 (needed when the DCP adds files or changes sizes)
+scripts/patch_dcp.py <card>/04 patch.dcp <out_dir> --rebuild
+```
+
+- In-place mode reports `needs rebuild` (exit code 2) for every entry it cannot
+  fit — that is the signal to rerun with `--rebuild`.
+- `--rebuild` keeps the low-density track(s) and the audio tracks of the source GDI
+  (audio LBAs shifted by the size delta of the data track), writes the new data
+  track at LBA 45000 (`track03.iso`, 2048 B sectors) and puts the IP.BIN in its
+  first 16 sectors.
+- Verification: `xdelta3 -d` checks the source length and the Adler32 of the output
+  window, so a decoded file is self-verified; the patch READMEs also publish the MD5
+  of the final `track03.bin` for the `.xdelta` GDI route (only reproducible on the
+  original unshrunk Redump/TOSEC track). Always finish with `boot-test`
+  (`read misses: 0`).
+- Measured on a 50 GB card: Triggerheart Exelica = 2 xdeltas + IP.BIN (in-place, OK),
+  Trizeal = 2 xdeltas + IP.BIN + new `0GDTEX.PVR` (needs rebuild), Capcom vs SNK 2 =
+  30 xdeltas + 59 new files, Virtua Cop 2 (WinCE) = 12 xdeltas + 278 new files (both
+  rebuild, `mkisofs -iso-level 2 -C 0,45000`, booted in Flycast with `read misses: 0`;
+  the WinCE title needs ~90 s to reach the ranking screen).
+
 ## Other image formats (MIL-CD, MDS/MDF, CloneCD)
 
 `convert`/`add` handle GD-ROM Redump CUE/BIN (a `HIGH-DENSITY AREA` session) and plain
