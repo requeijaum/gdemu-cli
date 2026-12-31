@@ -419,11 +419,37 @@ def cmd_update(args):
     sys.exit(run_gdmcli(card, extra))
 
 
+IMAGE_SUFFIXES = {".gdi", ".cdi", ".cue", ".chd", ".zip", ".7z", ".rar"}
+
+
+def _resolve_add_path(pp: Path) -> Path:
+    """Descend into a wrapper folder that only holds a single image folder.
+
+    GdmCli's add path only looks at the files directly inside the given folder:
+    handed a parent like ``proto/Name (date)/`` that contains a single
+    ``... GDI/`` subfolder it fails with the cryptic 'Cant read data from file'.
+    Walk down while the folder has no image file and exactly one subfolder.
+    """
+    cur = pp
+    for _ in range(4):
+        if not cur.is_dir():
+            return cur
+        if any(f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES for f in cur.iterdir()):
+            return cur
+        subdirs = [d for d in cur.iterdir() if d.is_dir() and not d.name.startswith(".")]
+        if len(subdirs) != 1:
+            return pp
+        cur = subdirs[0]
+    return cur
+
+
 def cmd_add(args):
     card = find_card(args.card)
     paths = []
     for p in args.paths:
-        pp = Path(p).resolve()
+        pp = _resolve_add_path(Path(p).resolve())
+        if str(pp) != str(Path(p).resolve()):
+            print(f"   using {pp}")
         cue = None
         if pp.is_file() and pp.suffix.lower() == ".cue":
             cue = pp
