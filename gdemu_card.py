@@ -244,7 +244,10 @@ def cmd_verify(args):
     seen = {}
     for r in rows:
         if not r["gdi"]:
-            problems.append(f"{r['folder']}: no .gdi")
+            cdis = sorted(p.name for p in (card / r["folder"]).glob("*.cdi"))
+            if not cdis:
+                problems.append(f"{r['folder']}: no .gdi")
+            # CDI folders are single-file images: nothing to cross-check against a GDI
         else:
             try:
                 tracks = gdishrink.parse_gdi(card / r["folder"] / r["gdi"])
@@ -263,10 +266,12 @@ def cmd_verify(args):
                 if i + 1 < len(tracks) and tracks[i + 1].lba > t.lba:
                     span = (tracks[i + 1].lba - t.lba) * t.sector_size
                     if got > span:
-                        problems.append(f"{r['folder']}: track {t.number} is {got} bytes, "
-                                        f"larger than its LBA span ({span})")
+                        problems.append(f"{r['folder']}: note: track {t.number} is {got} bytes, "
+                                        f"larger than its LBA span ({span}) - extra bytes are ignored by GDEMU")
         if r["blacklisted"] and r["shrunk"]:
             problems.append(f"{r['folder']}: blacklisted ({r['serial']}) but shrunk")
+        if r["folder"] == "01":
+            continue  # menu folder carries no sidecars
         if not r["name"]:
             problems.append(f"{r['folder']}: no name.txt")
         if not r["serial"]:
