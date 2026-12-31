@@ -421,12 +421,106 @@ def cmd_update(args):
 
 def cmd_add(args):
     card = find_card(args.card)
-    extra = ["--add"] + [str(Path(p).resolve()) for p in args.paths]
+    paths = []
+    for p in args.paths:
+        pp = Path(p).resolve()
+        cue = None
+        if pp.is_file() and pp.suffix.lower() == ".cue":
+            cue = pp
+        elif pp.is_dir():
+            cue = next(iter(sorted(pp.glob("*.cue"))), None)
+        if cue and any(t["mode"].endswith("/2048") for t in _cue_layout(cue)):
+            # GdiConverter would write a broken GDI for a 2048-sector cue:
+            # convert it here (with the fix) and add the GDI folder instead.
+            out = WORK / "converted" / (cue.stem + ".gdi")
+            if out.exists():
+                shutil.rmtree(out)
+            out.mkdir(parents=True)
+            rc = run_gdmcli_standalone(["--convert-cue", str(cue), str(out)])
+            if rc != 0:
+                sys.exit(rc)
+            g = gdi_path(out)
+            if g:
+                msg = fix_gdi_2048(cue, g)
+                if msg:
+                    print(f"   {msg}")
+            paths.append(str(out))
+            continue
+        paths.append(str(pp))
+    extra = ["--add"] + paths
     if args.conversion_format:
         extra += ["--conversion-format", args.conversion_format]
     if args.shrink:
         extra.append("--shrink-new")
     sys.exit(run_gdmcli(card, extra))
+
+
+def _cue_layout(cue: Path) -> list[dict]:
+    """Per-track layout of a Redump-style .cue: mode, PREGAP in sectors, HD-area flag."""
+    out, hd = [], False
+    for line in cue.read_text(errors="replace").splitlines():
+        s = line.strip()
+        u = s.upper()
+        if u.startswith("REM") and "HIGH-DENSITY AREA" in u:
+            hd = True
+            continue
+        m = re.match(r"TRACK\s+(\d+)\s+(\S+)", s)
+        if m:
+            out.append({"track": int(m.group(1)), "mode": m.group(2).upper(), "pregap": 0, "hd": hd})
+            continue
+        if out:
+            m = re.match(r"PREGAP\s+(\d+):(\d+):(\d+)", s)
+            if m:
+                out[-1]["pregap"] = (int(m.group(1)) * 60 + int(m.group(2))) * 75 + int(m.group(3))
+    return out
+
+
+def fix_gdi_2048(cue: Path, gdi: Path) -> str | None:
+    """Repair the GDI that GDMENUCardManager's GdiConverter writes for a CUE whose
+    data tracks are MODE1/2048 (chdman extractcd output, CHD-derived Redump cues).
+
+    Upstream GdiConverter hardcodes SectorSize = 2352, so for such cues it
+    (a) writes 2352 in disc.gdi's sector-size column and (b) counts sectors as
+    bytes/2352, shifting every later track's LBA (the 2048-byte files then fail
+    "size is not multiple of sector size 2352" in Flycast/GDEMU).
+    The track files are fine; recompute the LBA from real file sizes + PREGAP
+    and write the right sector size.  Returns a message if it changed the GDI.
+    """
+    layout = _cue_layout(cue)
+    if not any(t["mode"].endswith("/2048") for t in layout):
+        return None
+    raw = gdi.read_text(errors="replace")
+    lines = raw.splitlines()
+    if not lines:
+        return None
+    try:
+        n = int(lines[0].strip())
+    except ValueError:
+        return None
+    rows = [l.split() for l in lines[1:1 + n]]
+    if len(rows) != n or len(rows) != len(layout) or any(len(r) < 5 for r in rows):
+        return None
+    out, lba, prev_nsec = [], 0, 0
+    for i, (row, lay) in enumerate(zip(rows, layout)):
+        p = gdi.parent / row[4]
+        if not p.is_file():
+            return None
+        sec = 2048 if lay["mode"].endswith("/2048") else 2352
+        nsec = p.stat().st_size // sec
+        if i == 0:
+            lba = 0
+        elif lay["hd"] and not layout[i - 1]["hd"]:
+            lba = 45000  # GD-ROM high-density area start
+        else:
+            lba = lba + prev_nsec + lay["pregap"]
+        out.append(f"{row[0]} {lba} {row[2]} {sec} {row[4]} {row[5] if len(row) > 5 else 0}")
+        prev_nsec = nsec
+    new = str(n) + "\n" + "\n".join(out) + "\n"
+    if new.strip() == raw.strip():
+        return None
+    gdi.write_text(new)
+    ndata = sum(1 for t in layout if t["mode"].endswith("/2048"))
+    return f"fixed 2048-sector GDI: {ndata} data track(s), LBAs recomputed"
 
 
 def cmd_convert(args):
@@ -464,6 +558,9 @@ def cmd_convert(args):
     if not g:
         sys.exit(f"converter returned 0 but there is no .gdi in {out}")
     print(f"GDI: {out}/{g.name} ({folder_size(out)/1e9:.2f} GB)")
+    fixed = fix_gdi_2048(cue, g)
+    if fixed:
+        print(f"   {fixed}")
 
     if args.shrink:
         serial = gdi_serial(g)
