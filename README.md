@@ -364,6 +364,11 @@ scripts/patch_dcp.py <card>/04 patch.dcp <out_dir> --rebuild
 
 - In-place mode reports `needs rebuild` (exit code 2) for every entry it cannot
   fit — that is the signal to rerun with `--rebuild`.
+- **Do not shrink a `--rebuild` output**: `gdishrink` only understands the Redump layout
+  (small TOC track at LBA 45000 + a separate game data track); the rebuilt single-data-track
+  GDI comes out already small (CvS2 237 MB, VC2 462 MB, Trizeal 202 MB) and shrinking it
+  produces `read misses` (1166 / 524 in Flycast). In-place patched GDIs keep the Redump
+  layout and can be shrunk normally (Triggerheart 192 MB, 0 misses).
 - `--rebuild` keeps the low-density track(s) and the audio tracks of the source GDI
   (audio LBAs shifted by the size delta of the data track), writes the new data
   track at LBA 45000 (`track03.iso`, 2048 B sectors) and puts the IP.BIN in its
