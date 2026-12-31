@@ -10,7 +10,8 @@ gdemu_card.py  →  the CLI (Python 3, stdlib only)
 gdishrink.py   →  pure-Python port of the bundle's GdiShrinker (GDI shrink)
 cli/GdmCli     →  headless C# wrapper around GDMENUCardManager.Core.dll
 tools/dctool   →  reference copy of OpenROMs/dctool (see "Why not dctool")
-scripts/       →  backup_7z.sh, flycast_boot_test.sh, shrink_pipeline.py, measure_candidates.py
+scripts/       →  backup_7z.sh, flycast_boot_test.sh, shrink_pipeline.py,
+                  measure_candidates.py, fetch_candidates.py, verify_card_integrity.py
 docs/          →  upstream issue write-up for the dctool shrink bug
 ```
 
@@ -183,6 +184,35 @@ for reference only; the CLI never calls it.
 
 **After shrinking**, boot-test in Flycast. Read misses on *blank* sectors (FAD = LBA+150)
 are tolerated by the game; misses on sectors that held data mean the shrink is broken.
+
+## Card integrity (structural + hash manifest)
+
+`scripts/verify_card_integrity.py <card>` walks every numbered folder (the openMenu
+folder 01 is skipped) and checks:
+
+- `disc.gdi` present (or a `.cdi` for CDI-based folders);
+- every track file referenced by the GDI exists and is sector aligned;
+- **LBA continuity**: `next.lba == lba + sectors` for consecutive tracks;
+- size sanity: `track size == sectors * sector_size`;
+- sha256 of every track file, written to a TSV manifest (`--manifest FILE`) so a later
+  run can prove the card was not modified (`--no-hash` skips the slow part).
+
+Handy after a long `add`/`update` or a card that was yanked mid-write, and to compare
+two cards folder by folder.
+
+## Bulk candidate workflow
+
+`scripts/measure_candidates.py` and `scripts/fetch_candidates.py` drive a candidates
+CSV (`titulo,status,redump_7z`, status `candidato`):
+
+- `measure_candidates.py` pulls each `.7z` from a remote share, converts CUE/BIN → GDI
+  with `convert --shrink` and records the **real shrunk size** in a TSV — use it to plan
+  what fits before copying anything to the card (a Redump archive size says nothing
+  about the shrunk GDI size).
+- `fetch_candidates.py` does the same plus a Flycast boot-test (`--verify-seconds`) and
+  batches the results into a single `gdemu_card.py add`, because the card save (vfat
+  directory work over USB2) takes minutes; it stops when free space drops below
+  `--min-free-gb`. Both scripts are resumable through a state TSV.
 
 ## Card layout (openMenu Virtual Folder Bundle)
 
